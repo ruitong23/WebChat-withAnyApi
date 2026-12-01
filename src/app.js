@@ -42,7 +42,11 @@ let modalCleanup=null,discoverSeq=0,lastFocus=null,conversationScroll=null,selec
 let shared={id:'',record:null,remote:null,dirty:{},baseline:{},effective:{},status:'idle',error:'',saving:false},sharedTimer=null;
 const loadKeys=['context_length','eval_batch_size','flash_attention','offload_kv_cache_to_gpu','num_experts'];
 function current(){return state.chats.find(c=>c.id===state.active)||state.chats[0];}
-const lorePanel=createLorePanel({messages:()=>current().messages,draft:()=>$('#prompt')?.value??state.draft,onError:message=>toast(message)});
+const lorePanel=createLorePanel({
+ messages:()=>current().messages,
+ draft:()=>composeUserContent(($('#prompt')?.value??state.draft).trim(),state.attachments),
+ onError:message=>toast(message)
+});
 let storageStatus='saved',storageMessage='';
 const workspaceSnapshot=()=>structuredClone({parameterPolicyVersion:1,profile:state.profile,profiles:state.profiles,chats:state.chats.map(chat=>{const task=generations.get(chat.id);return task&&!task.persistOutput?{...chat,messages:task.savedMessages}:chat;}),projects:state.projects,activeProject:state.activeProject,sidebar:state.sidebar,active:state.active,theme:state.theme,inspector:state.inspector,presets});
 const persistence=createWorkspacePersistence({initial:initialWorkspace,read:workspaceSnapshot,apply:data=>{
@@ -369,6 +373,13 @@ function buildPayload(messages=current().messages){
  const extra=JSON.parse(p.extra||'{}');if(!extra||typeof extra!=='object'||Array.isArray(extra))throw new Error(t('额外参数必须为 JSON 对象'));for(const key of ['model','messages','stream','tools'])if(key in extra)throw new Error(ui`额外参数不能覆盖 ${key}`);Object.assign(payload,extra);return payload;
 }
 function requestPreview(){try{openModal(t('请求预览'),`<pre class="raw-code">${esc(JSON.stringify({...buildPayload(),messages:'…'},null,2))}</pre>`);}catch(e){toast(t('参数 JSON 无效：')+e.message);}}
+function composeUserContent(text,attachments){
+ if(!text&&!attachments.length)return null;
+ const images=attachments.filter(attachment=>attachment.type==='image');
+ const docs=attachments.filter(attachment=>attachment.type==='text');
+ const combined=text+(docs.length?'\n\n'+docs.map(attachment=>ui`[附件：${attachment.name}]\n${attachment.data}\n[/附件]`).join('\n\n'):'');
+ return images.length?[{type:'text',text:combined||t('请分析这些图片。')},...images.map(attachment=>({type:'image_url',image_url:{url:attachment.data}}))]:combined;
+}
 async function send({regenerateMessages=null}={}){
  if(state.streaming||state.preparing)return;
  if(!state.connected||!state.model){go('connection');return toast(t('请先连接 API 并选择模型'));}
@@ -382,9 +393,7 @@ async function send({regenerateMessages=null}={}){
  try{buildPayload();}catch(error){return toast(t('参数 JSON 无效：')+error.message);}
  if(regenerateMessages)chat.messages=regenerateMessages;
  else{
-  const images=state.attachments.filter(a=>a.type==='image'),docs=state.attachments.filter(a=>a.type==='text');
-  const combined=text+(docs.length?'\n\n'+docs.map(a=>ui`[附件：${a.name}]\n${a.data}\n[/附件]`).join('\n\n'):'');
-  const content=images.length?[{type:'text',text:combined||t('请分析这些图片。')},...images.map(a=>({type:'image_url',image_url:{url:a.data}}))]:combined;
+  const content=composeUserContent(text,state.attachments);
   chat.messages.push({id:uid(),role:'user',content,created:Date.now()});
   if(chat.title===t('新对话'))chat.title=(text||state.attachments[0]?.name||t('图片对话')).slice(0,25);
  }
