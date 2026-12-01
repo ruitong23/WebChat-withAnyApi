@@ -133,7 +133,13 @@ test('sidebar pages retain shown titles with independent folder limits and do no
   assert(!saved.conflict);assert.deepEqual({...saved.record.listing.shownByGroup},{'':10,p:9,q:4});
   result=await createWorkspaceStore(path).getSidebar();
   assert.equal(result.listing.limit,15);assert.deepEqual(result.listing.expandedProjects,['p','q']);assert.equal(result.data.sidebar.scrollTop,123);
-  assert.deepEqual({...result.listing.shownByGroup},{'':10,p:4,q:4});
+  assert.deepEqual({...result.listing.shownByGroup},{'':7,p:4,q:4});
+  assert.equal(result.data.chats.length,15);
+  const startupView={expandedProjects:result.listing.expandedProjects,limit:result.listing.limitsByGroup[''],projectLimits:result.listing.limitsByGroup,keep:result.listing.ids};
+  assert.equal((await store.getSidebar(startupView)).data.chats.length,15,'Reusing the startup view does not fetch additional titles');
+  const extended=await store.getSidebar({...startupView,projectLimits:{...startupView.projectLimits,q:8}});
+  assert.deepEqual({...extended.listing.shownByGroup},{'':7,p:4,q:8});
+  assert(result.listing.ids.every(id=>extended.listing.ids.includes(id)));
   const selected=await store.getChat('c0');assert.equal(selected.chat.messages[0].content,'c0');
   const updated={...selected.chat,title:'Edited alone'};await store.patch({chats:[{id:'c0',baseEtag:selected._etag,chat:updated}]});
   const meta=(await store.getSidebar({expandedProjects:['p'],limit:15})).data.chats.find(c=>c.id==='c0');

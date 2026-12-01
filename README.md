@@ -107,7 +107,7 @@ npm start
 npm test
 ```
 
-`src/` contains the frontend, relay, and shared-settings store. `scripts/dev.mjs` runs the local Node server. Optional browser checks require Playwright and Chrome. Run npm run test:server for cross-browser storage, service restart, and reverse-proxy checks; npm run test:scroll checks desktop and mobile scrolling. Run npm run test:projects for project creation, moving files, bulk grouping, backup round-trips, and mobile navigation. Run npm run test:paging for independent pages (15 ungrouped chats, 4 per folder), lazy body loading, restored folder expansion, incremental saves, and real drag-and-drop with 60 conversations.
+`src/` contains the frontend, relay, and shared-settings store. `scripts/dev.mjs` runs the local Node server. Optional browser checks require Playwright and Chrome. Run npm run test:server for cross-browser storage, service restart, and reverse-proxy checks; npm run test:scroll checks desktop and mobile scrolling. Run npm run test:projects for project creation, moving files, bulk grouping, backup round-trips, and mobile navigation. Run npm run test:paging for a shared 15-title initial load and independent folder pages, lazy body loading, restored folder expansion, incremental saves, and real drag-and-drop with 60 conversations.
 
 `npm run build` creates a self-contained Node deployment in `dist/`, including `public/`, `server/`, and Nginx/systemd examples. `npm run validate` checks its paths and JavaScript syntax. No npm dependencies are needed at runtime.
 
