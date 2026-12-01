@@ -33,12 +33,12 @@ export function createGenerationRunner({directory,store,lore,allowPrivate=false,
    tasks.delete(task.id);
   }catch(error){task.status='saving';task.saveError='生成结果保存失败，服务器正在重试';bump(task);if(!closing){task.retry=setTimeout(()=>persist(task),5000);task.retry.unref?.();}}
  }
- async function run(task,data){
+ async function run(task,data,worldMessages){
   const message=task.assistant;
   try{
    const apiKey=data.apiKey||await store.keyFor(data.baseUrl,data.profileId);
    let payload=data.payload;
-   if(lore&&data.loreSelection){const prepared=await lore.prepare(payload,data.loreSelection);payload=prepared.payload;message.loreUsage=prepared.usage;bump(task);}
+   if(lore&&data.loreSelection){const prepared=await lore.prepare(payload,data.loreSelection,worldMessages);payload=prepared.payload;message.loreUsage=prepared.usage;bump(task);}
    task.controller.signal.throwIfAborted();
    const request=new Request('http://generation.internal/api/relay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseUrl:data.baseUrl,apiKey,path:'/v1/chat/completions',payload:{...payload,stream:true}}),signal:task.controller.signal});
    const response=await relayRequest(request,{allowPrivate});
@@ -67,7 +67,8 @@ export function createGenerationRunner({directory,store,lore,allowPrivate=false,
    const {chat}=await store.getChat(data.chatId),message=chat.messages.find(m=>m.id===data.messageId);
    if(!message||message.role!=='assistant'||message.status!=='pending'||message.generationId!==data.id)throw failure('请先保存本次问题和生成任务',409);
    const task={id:data.id,chatId:data.chatId,messageId:data.messageId,fingerprint,status:'running',startedAt:Date.now(),assistant:{...message,content:'',receivedEvents:0,receivedBytes:0},version:1,controller:new AbortController(),listeners:new Set()};
-   await mkdir(directory,{recursive:true,mode:0o700});await writeFile(file(data.id),JSON.stringify(ledger(task)),{flag:'wx',mode:0o600});tasks.set(task.id,task);task.promise=run(task,data);return snapshot(task);
+   const worldMessages=chat.messages.slice(0,chat.messages.indexOf(message)).filter(turn=>turn.role==='user'&&!turn.error);
+   await mkdir(directory,{recursive:true,mode:0o700});await writeFile(file(data.id),JSON.stringify(ledger(task)),{flag:'wx',mode:0o600});tasks.set(task.id,task);task.promise=run(task,data,worldMessages);return snapshot(task);
   });queue=operation.catch(()=>{});return operation;},
   list(){return [...tasks.values()].filter(t=>t.status!=='finished').map(t=>({id:t.id,chatId:t.chatId,messageId:t.messageId,startedAt:t.startedAt}));},
   async get(id,after,signal){await queue;const task=await load(id);if(task.status!=='finished'&&task.version===after){await new Promise(resolve=>{let timer;const done=()=>{clearTimeout(timer);task.listeners.delete(done);signal?.removeEventListener('abort',done);resolve();};task.listeners.add(done);signal?.addEventListener('abort',done,{once:true});timer=setTimeout(done,1000);if(signal?.aborted)done();});}return snapshot(task);},

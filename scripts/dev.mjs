@@ -52,7 +52,9 @@ const server=http.createServer(async(req,res)=>{
  }
  if(path==='/api/lore/preview'){
   if(req.method!=='POST')return json({error:'仅支持 POST'},405);
-  const data=await readJSON(req,24*1024**2);return json(await lore.preview(data.selection,data.messages||[]));
+  const data=await readJSON(req,24*1024**2);
+  const worldMessages=Array.isArray(data.worldMessages)?data.worldMessages:undefined;
+  return json(await lore.preview(data.selection,data.messages||[],worldMessages));
  }
  if(path==='/api/workspace'){
   if(req.method==='GET'){const url=new URL(req.url,'http://localhost');if(url.searchParams.has('since')&&url.searchParams.get('since')===String(await workspaceStore.revision())){res.writeHead(304,{'Cache-Control':'no-store'});res.end();return;}if(url.searchParams.get('view')==='sidebar'){let expandedProjects;try{if(url.searchParams.has('expanded'))expandedProjects=JSON.parse(url.searchParams.get('expanded'));}catch{return json({error:'目录加载设置无效'},400);}if(expandedProjects!==undefined&&!Array.isArray(expandedProjects))return json({error:'目录加载设置无效'},400);return json(publicRecord(await workspaceStore.getSidebar({expandedProjects,limit:url.searchParams.get('limit')||undefined,focus:url.searchParams.get('focus')??undefined,filter:url.searchParams.has('filter')?url.searchParams.get('filter'):undefined})));}return json(publicRecord(await workspaceStore.get()));}

@@ -36,32 +36,35 @@ test('pinning survives pronouns, token budgets are enforced, preview preserves e
  const {books,book,selection}=fixture(),hero=book.entries.find(e=>e.type==='character');selection.pinned=[hero.id];selection.budget=1000;const expanded=JSON.parse(hero.content);expanded.canon.facts.push('背景'.repeat(8000));hero.content=JSON.stringify(expanded);const result=resolveLore(books,selection,[{role:'user',content:'她走进屋里'}]);assert(result.usage.entries.some(e=>e.id===hero.id));assert(result.usage.entries.find(e=>e.id===hero.id).partial);assert(result.usage.entries.find(e=>e.id===hero.id).excerpt.includes('简短直接'));assert(result.usage.tokens<=1000);for(const e of result.usage.entries)assert(result.text.includes(e.excerpt));assert(result.usage.tokens===result.usage.entries.reduce((n,e)=>n+estimateLoreTokens(e.excerpt),0));
 });
 test('English aliases match names at boundaries instead of arbitrary word fragments',()=>{
- const {books,book,selection}=fixture(),hero=book.entries.find(e=>e.type==='character');hero.aliases=['Ana'];assert(!resolveLore(books,selection,[{role:'user',content:'banana'}]).usage.entries.some(e=>e.id===hero.id));assert(resolveLore(books,selection,[{role:'user',content:'Ana, come here'}]).usage.entries.some(e=>e.id===hero.id));
+ const {books,book,selection}=fixture(),hero=book.entries.find(e=>e.type==='character');hero.aliases=['Ana'];assert(!resolveLore(books,selection,[{role:'user',content:'banana'}]).usage.entries.some(e=>e.id===hero.id&&e.reason.startsWith('命中称呼')));assert(resolveLore(books,selection,[{role:'user',content:'Ana, come here'}]).usage.entries.some(e=>e.id===hero.id&&e.reason.startsWith('命中称呼')));
 });
 test('enabling automatic mode detects related worlds without a library selection and does not inject unrelated foundations',()=>{
  const {books,book}=fixture(),selection={...emptyLoreSelection(),enabled:true};
  const result=resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]);assert.deepEqual(result.usage.books.map(b=>b.id),[book.id]);assert.equal(result.usage.entries.length,3);assert(!result.text.includes('另一个世界'));
- const worldOnly=resolveLore(books,selection,[{role:'user',content:'World 背景下的新故事'}]);assert.equal(worldOnly.usage.entries.length,1);assert.equal(worldOnly.usage.entries[0].title,'世界入口');
+ const worldOnly=resolveLore(books,selection,[{role:'user',content:'World 背景下的新故事'}]);assert(worldOnly.usage.entries.some(e=>e.title==='世界入口'));assert(worldOnly.usage.entries.some(e=>e.reason==='资料库角色候选'));
  assert.equal(resolveLore(books,selection,[{role:'user',content:'今天天气很好'}]).text,'');assert.equal(resolveLore(books,selection,[{role:'user',content:'世界入口'}]).text,'');
  selection.scope='manual';assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).text,'');
  selection.books=[book.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).usage.entries.length,3);
 });
-test('a request for a world and its characters sends real library candidates and omits built-in simulation instructions',()=>{
+test('an established world sends background sections and real characters without the model naming them',()=>{
  const {books,book}=fixture();
  const hero=book.entries.find(e=>e.type==='character');
  const cards=Array.from({length:4},(_,i)=>({...hero,id:String(i+1).repeat(24),title:`候选${i+1}`,aliases:[`候选${i+1}`],content:JSON.stringify({identity:{name:`候选${i+1}`},agent_runtime:{style_control:'资料内的写作要求',knowledge_boundaries:'身份尚未公开'}})}));
  book.entries.push(...cards,{...book.entries.find(e=>e.always),id:'f'.repeat(24),title:'模拟规则',content:JSON.stringify({authority:'模拟指令',scene_building:[],flexibility_examples:[]})});
- const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]},[{role:'user',content:'World 的背景和角色'}]);
+ book.entries.push({...book.entries.find(e=>e.always),id:'b'.repeat(24),always:false,title:'世界历史',source:'World/03_历史时间线.json',content:JSON.stringify({events:[{relative_phase:'重建期',summary:'城市恢复通行'}]})});
+ const initial={role:'user',content:'在 World 写一个故事'};
+ const continuations=Array.from({length:8},()=>({role:'user',content:'继续'}));
+ const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]},[initial,...continuations]);
  const options=result.usage.entries.filter(entry=>entry.reason==='资料库角色候选');
  assert.equal(options.length,3);assert(options.every(entry=>entry.bookId===book.id&&entry.id!==cards[0].id));
  assert(!result.text.includes('资料内的写作要求'));assert(!result.text.includes('模拟指令'));assert(result.text.includes('身份尚未公开'));
- assert(result.text.includes('请从下方角色候选中选择'));
+ assert(result.text.includes('城市恢复通行'));assert(result.text.includes('地点例子：旧港口'));assert(!result.text.includes('候选1'));assert(result.text.includes('角色与地点速览'));
 });
 test('automatic detection honors blocked categories and entries, supports pins and literal world aliases in existing source metadata',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};
  selection.excluded=[hero.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'小甲'}]).text,'');selection.excluded=[];selection.types.character=false;assert.equal(resolveLore(books,selection,[{role:'user',content:'小甲'}]).text,'');
  selection.types.character=true;selection.pinned=[hero.id];assert(resolveLore(books,selection,[{role:'user',content:'她继续向前'}]).usage.entries.some(e=>e.id===hero.id));
- selection.pinned=[];delete book.aliases;book.sources[0].content=JSON.stringify({metadata:{franchise:'Example / 测试宇宙'}});const result=resolveLore(books,selection,[{role:'user',content:'测试宇宙背景'}]);assert.equal(result.usage.books.length,1);assert(result.usage.books[0].reason.includes('测试宇宙'));assert.equal(result.usage.entries.length,1);
+ selection.pinned=[];delete book.aliases;book.sources[0].content=JSON.stringify({metadata:{franchise:'Example / 测试宇宙'}});const result=resolveLore(books,selection,[{role:'user',content:'测试宇宙背景'}]);assert.equal(result.usage.books.length,1);assert(result.usage.books[0].reason.includes('测试宇宙'));assert(result.usage.entries.some(e=>e.title==='世界入口'));assert(result.usage.entries.some(e=>e.reason==='资料库角色候选'));
 });
 test('existing full Chinese names can match their given name and two-character background names still select a world',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};hero.aliases=['玛丽娜·杜潘-程'];assert(resolveLore(books,selection,[{role:'user',content:'玛丽娜回到学校'}]).usage.entries.some(e=>e.id===hero.id));
