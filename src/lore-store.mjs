@@ -109,6 +109,40 @@ function excerpt(entry,budget){
  if(!groups.length)return clip(entry.content,budget);
  const weight=groups.reduce((n,g)=>n+g.weight,0);return groups.map(g=>g.name+'：'+clip(JSON.stringify(g.data),Math.max(0,Math.floor(budget*g.weight/weight)-estimateLoreTokens(g.name)-8))+'\n').join('');
 }
+function heroFacts(data,budget){
+ const identity=data.identity;
+ if(!identity?.hero_name)return null;
+ const canon=data.canon||{};
+ const speech=data.speech_and_dialogue||{};
+ const items=value=>Array.isArray(value)?value:[];
+ const lines=[];
+ let remaining=budget;
+ const add=(label,value)=>{
+  if(typeof value==='number')value=String(value);
+  if(typeof value!=='string'||!value.trim())return;
+  const line=`${label}：${value.trim()}`;
+  const cost=estimateLoreTokens(line+'\n');
+  if(cost>remaining)return;
+  lines.push(line);
+  remaining-=cost;
+ };
+ add('当前身份与处境',canon.current_state?.text||canon.current_state);
+ add('人物定位',canon.one_sentence);
+ add('常用姓名',identity.real_name);
+ add('出身与活动范围',identity.base_summary);
+ add('年龄',identity.age);
+ add('说话方式',speech.syntax_and_rhetoric);
+ for(const trait of items(data.personality_and_motivation?.core_traits))add('性格',trait);
+ for(const ability of items(canon.ability_summary?.items))add('能力',ability);
+ for(const relation of items(data.relationships?.direct)){
+  if(relation?.target_name&&relation.type)add('关系',`${relation.target_name}（${relation.type}）${relation.known_history||''}`);
+ }
+ for(const item of items(data.wardrobe_and_cosmetics?.default_outfit?.items))add('常用服装',item);
+ for(const fact of items(data.agent_runtime?.knowledge_boundaries?.does_not_automatically_know))add('未必知情',fact);
+ for(const item of items(data.appearance?.body_face_hair))add('外观',item);
+ for(const item of items(data.movement_and_gestures?.signature_actions?.items))add('常用动作',item);
+ return lines.join('\n');
+}
 function matchAlias(text,entry){return entry.aliases.flatMap(alias=>{const given=alias.match(/^([\u3400-\u9fff]{2,4})[·・]/)?.[1];const head=alias.split(/[：:]/)[0].trim();return [alias,...(given?[given]:[]),...(head!==alias&&head.length>=2?[head]:[])];}).find(alias=>{const value=alias.normalize('NFKC').toLowerCase();let offset=text.indexOf(value);while(offset>=0){if(!/^[\x00-\x7f]+$/.test(value)||(!/[\p{L}\p{N}_]/u.test(text[offset-1]||'')&&!/[\p{L}\p{N}_]/u.test(text[offset+value.length]||'')))return true;offset=text.indexOf(value,offset+1);}return false;});}
 function libraryAliases(book){
  if(book.aliases)return book.aliases;
@@ -268,11 +302,13 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
   const meta={id:entry.id,bookId:entry.bookId,bookName:entry.bookName,title:entry.title,type:entry.type,source:entry.source,revision:entry.revision,reason:entry.reason};
   if(!entry.allowed){usage.skipped.push({...meta,reason:'已关闭读取'});continue;}
   if(remaining<160){usage.skipped.push({...meta,reason:'资料预算不足'});continue;}
-  const head='\n['+entry.bookName+' / '+entry.title+']\n',cap=Math.min(remaining,entry.roster?Math.min(950,rosterLimit):entry.foundation||entry.always?Math.min(1800,Math.max(160,foundationLimit)):entry.type==='character'?3200:entry.type==='scene'?2200:1800);
+  const head='\n['+entry.bookName+' / '+entry.title+(entry.roster?' · 本轮候选':'')+']\n',cap=Math.min(remaining,entry.roster?Math.min(950,rosterLimit):entry.foundation||entry.always?Math.min(1800,Math.max(160,foundationLimit)):entry.type==='character'?3200:entry.type==='scene'?2200:1800);
   const reference=referenceContent(entry);
   if(!reference){usage.skipped.push({...meta,reason:'仅含模拟指令'});continue;}
   const full=head+reference;
-  const content=estimateLoreTokens(full)<=cap?full:head+excerpt({...entry,content:reference},cap-estimateLoreTokens(head)-20)+'\n[资料节选结束]';
+  const excerptBudget=cap-estimateLoreTokens(head)-20;
+  const facts=entry.type==='character'?heroFacts(JSON.parse(reference),excerptBudget):null;
+  const content=facts?head+facts:estimateLoreTokens(full)<=cap?full:head+excerpt({...entry,content:reference},excerptBudget)+'\n[资料节选结束]';
   const tokens=estimateLoreTokens(content);remaining-=tokens;blocks.push(content);usage.entries.push({...meta,tokens,excerpt:content,partial:content!==head+entry.content});usage.tokens+=tokens;
  }
  if(index){blocks.push(index.excerpt);usage.entries.push(index);usage.tokens+=index.tokens;}
@@ -297,7 +333,7 @@ export function injectLoreMessages(messages,text=''){
   '【本轮剧情设定】',
   text,
   '【设定结束】',
-  '直接从当前创作阶段开始，把用得上的设定融入人物的行动、对话和场景。用资料中的身份与关系保持连贯，未确认的细节留白。若当前是选角阶段，按要求给出可供选择的人物和各自的开场情境，等选定后再推进。只有在明确要求介绍或整理资料时才输出资料概览。省去前置说明和资料复述。',
+  '使用相关设定时，沿用卡片中的当前身份和关系。写作时将相关细节融入人物和场景。',
   '',
   '【本轮用户请求】',
   ''

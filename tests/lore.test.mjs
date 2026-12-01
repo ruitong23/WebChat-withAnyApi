@@ -17,8 +17,9 @@ test('reference injection produces one leading system for strict Jinja templates
  assert.equal(result[0].content,'原始写作要求\n\n后续补充要求');
  assert.deepEqual(result.slice(1,-1),messages.filter(m=>m.role!=='system').slice(0,-1));
  assert.match(result.at(-1).content,/【本轮剧情设定】\n角色和世界资料[\s\S]+【本轮用户请求】\n下一幕$/);
- assert(result.at(-1).content.includes('融入人物的行动、对话和场景'));
+ assert(result.at(-1).content.includes('沿用卡片中的当前身份和关系'));
  assert(!result.at(-1).content.includes('系统提示词'));
+ assert(!result.at(-1).content.includes('选角阶段'));
  assert.deepEqual(messages,before);
  assert.equal(injectLoreMessages([{role:'user',content:'开始'}],'参考资料')[0].role,'user');
  const image={type:'image_url',image_url:{url:'data:image/png;base64,fixture'}};
@@ -81,6 +82,15 @@ test('random draws sample the enabled library, honor count, and are stable betwe
  assert.deepEqual(sample('preview-seed'),first);
  assert(new Set(['draw-1','draw-2','draw-3','draw-4'].map(seed=>sample(seed).join(','))).size>1);
  assert.equal(resolveLore(books,selection,messages).usage.entries.some(entry=>entry.type==='scene'),false);
+});
+test('a compact hero card places the complete current role before biography and other facts',()=>{
+ const {books,book}=fixture(),hero=book.entries.find(entry=>entry.type==='character');
+ hero.content=JSON.stringify({identity:{hero_name:{zh_cn:'角色甲'},real_name:{zh_rendering:'甲'},base_summary:'港口'},canon:{history:{events:['旧角色经历'.repeat(1000)]},current_state:{text:'现任港口管理者，常驻旧港口。'},ability_summary:{items:['可以调配船员。']}},speech_and_dialogue:{syntax_and_rhetoric:'讲话简练。'}});
+ const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,budget:4000},[{role:'user',content:'World 的背景和角色'}]);
+ const card=result.usage.entries.find(entry=>entry.id===hero.id);
+ assert.equal(card.excerpt.split('\n')[2],'当前身份与处境：现任港口管理者，常驻旧港口。');
+ assert(card.excerpt.includes('能力：可以调配船员。'));assert(card.excerpt.includes('说话方式：讲话简练。'));
+ assert(!card.excerpt.includes('旧角色经历'));assert(!card.excerpt.includes('"current_state"'));
 });
 test('automatic detection honors blocked categories and entries, supports pins and literal world aliases in existing source metadata',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};
