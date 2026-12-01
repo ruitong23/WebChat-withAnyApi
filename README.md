@@ -132,4 +132,4 @@ This is an independent client and is not an official LM Studio product.
 
 私人资料及选择位于工作空间数据目录旁的 `lore/`，不在网页静态目录中。每个资料库独立 JSON，保留导入原文；默认选择独立 `selection.json`。备份时包含整个数据目录，不提交私人资料到 Git。也可在服务器执行 `node scripts/import-lore.mjs /path/to/settings /path/to/data`（运行中的服务需重启以重新读取 CLI 导入内容）。后端完成检索和请求注入，继续支持离线、关页后生成。菜单选择改变只影响后续请求。
 
-资料注入兼容只允许首条 system 的本地聊天模板：发送前将原提示词和本次检索资料合并为唯一一条开头的 system 消息，保留用户/助手/工具消息顺序；不回写 system prompt 预设和对话原文。
+资料作为本轮用户消息中的独立参考区发送，原 system prompt 保持在请求开头。模型只接收本轮选中的资料。若明确请求某个世界的角色但未点名，检索会从该资料库提供最多三份角色卡供模型选择，菜单会显示这些候选。素材内的模拟引导与原始资料仍保存在资料库中，内置模拟规则不再随世界入口自动发送。

@@ -12,8 +12,16 @@ const files=[file('设定/人物信息/World/人物.json',{character_id:'hero',i
 function fixture(){const normalized=normalizeLoreFiles(files),book=normalized.books.find(b=>b.name==='World'),selection={...emptyLoreSelection(),enabled:true,scope:'manual',books:[book.id]};return {...normalized,book,selection};}
 test('reference injection produces one leading system for strict Jinja templates while preserving all other messages',()=>{
  const messages=[{role:'system',content:'原始写作要求'},{role:'user',content:'第一幕'},{role:'assistant',content:'正文',tool_calls:[{id:'tool',function:{name:'lookup',arguments:'{}'}}],vertex_parts:[{offset:0,part:{thoughtSignature:'signature'}}]},{role:'system',content:[{type:'text',text:'后续补充要求'}]},{role:'tool',tool_call_id:'tool',content:'结果'},{role:'user',content:'下一幕'}],before=structuredClone(messages);
- const result=injectLoreMessages(messages,'角色和世界资料');assert.deepEqual(result.filter(m=>m.role==='system').map(m=>result.indexOf(m)),[0]);assert.equal(result[0].content,'原始写作要求\n\n后续补充要求\n\n角色和世界资料');assert.deepEqual(result.slice(1),messages.filter(m=>m.role!=='system'));assert.deepEqual(messages,before);
- assert.deepEqual(injectLoreMessages([{role:'user',content:'开始'}],'参考资料'),[{role:'system',content:'参考资料'},{role:'user',content:'开始'}]);
+ const result=injectLoreMessages(messages,'角色和世界资料');
+ assert.deepEqual(result.filter(m=>m.role==='system').map(m=>result.indexOf(m)),[0]);
+ assert.equal(result[0].content,'原始写作要求\n\n后续补充要求');
+ assert.deepEqual(result.slice(1,-1),messages.filter(m=>m.role!=='system').slice(0,-1));
+ assert.match(result.at(-1).content,/【本轮背景资料】\n角色和世界资料[\s\S]+【本轮用户请求】\n下一幕$/);
+ assert.deepEqual(messages,before);
+ assert.equal(injectLoreMessages([{role:'user',content:'开始'}],'参考资料')[0].role,'user');
+ const image={type:'image_url',image_url:{url:'data:image/png;base64,fixture'}};
+ const multi=injectLoreMessages([{role:'system',content:'Prompt'},{role:'user',content:[{type:'text',text:'看这张图'},image]}],'参考资料');
+ assert.equal(multi[0].content,'Prompt');assert.deepEqual(multi[1].content.slice(1),[{type:'text',text:'看这张图'},image]);
  assert.equal(injectLoreMessages(messages)[0].content,'原始写作要求\n\n后续补充要求');assert.deepEqual(injectLoreMessages([{role:'user',content:'开始'}]),[{role:'user',content:'开始'}]);
 });
 test('folder import separates worlds, extracts supplied aliases, splits scenes and excludes reports/duplicates',()=>{
@@ -38,6 +46,17 @@ test('enabling automatic mode detects related worlds without a library selection
  selection.scope='manual';assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).text,'');
  selection.books=[book.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).usage.entries.length,3);
 });
+test('a request for a world and its characters sends real library candidates and omits built-in simulation instructions',()=>{
+ const {books,book}=fixture();
+ const hero=book.entries.find(e=>e.type==='character');
+ const cards=Array.from({length:4},(_,i)=>({...hero,id:String(i+1).repeat(24),title:`候选${i+1}`,aliases:[`候选${i+1}`],content:JSON.stringify({identity:{name:`候选${i+1}`},agent_runtime:{style_control:'资料内的写作要求',knowledge_boundaries:'身份尚未公开'}})}));
+ book.entries.push(...cards,{...book.entries.find(e=>e.always),id:'f'.repeat(24),title:'模拟规则',content:JSON.stringify({authority:'模拟指令',scene_building:[],flexibility_examples:[]})});
+ const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]},[{role:'user',content:'World 的背景和角色'}]);
+ const options=result.usage.entries.filter(entry=>entry.reason==='资料库角色候选');
+ assert.equal(options.length,3);assert(options.every(entry=>entry.bookId===book.id&&entry.id!==cards[0].id));
+ assert(!result.text.includes('资料内的写作要求'));assert(!result.text.includes('模拟指令'));assert(result.text.includes('身份尚未公开'));
+ assert(result.text.includes('请从下方角色候选中选择'));
+});
 test('automatic detection honors blocked categories and entries, supports pins and literal world aliases in existing source metadata',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};
  selection.excluded=[hero.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'小甲'}]).text,'');selection.excluded=[];selection.types.character=false;assert.equal(resolveLore(books,selection,[{role:'user',content:'小甲'}]).text,'');
@@ -57,5 +76,5 @@ test('private library and default choices persist across restarts, imports updat
 test('background requests inject on server once and persist actual usage without rewriting user messages or presets',async()=>{
  const directory=await mkdtemp(join(root,'runner-')),lore=createLoreStore(join(directory,'lore'));await lore.import(files);const catalog=await lore.catalog(),selection={...emptyLoreSelection(),enabled:true,books:[catalog.books.find(b=>b.name==='World').id]};const store=createWorkspaceStore(join(directory,'workspace.json'));await store.update(0,{projects:[],profiles:[],presets:[{name:'Writing',params:{system:'写作要求'}}],chats:[{id:'chat',title:'Test',messages:[{id:'user',role:'user',content:'小甲走向老码头'},{id:'job',generationId:'job',role:'assistant',content:'',status:'pending'}]}]});let received,calls=0;
  const runner=createGenerationRunner({directory:join(directory,'tasks'),store,lore,relayRequest:async request=>{calls++;received=await request.json();const systems=received.payload.messages.map((m,i)=>m.role==='system'?i:-1).filter(i=>i>=0);assert.deepEqual(systems,[0],'Strict Jinja template requires a single leading system message');return Response.json({choices:[{message:{content:'故事开始'}}]});}});
- const data={id:'job',messageId:'job',chatId:'chat',baseUrl:'https://example.com',payload:{model:'test',messages:[{role:'system',content:'写作要求'},{role:'user',content:'小甲走向老码头'}]},loreSelection:selection};await runner.start(data);for(let i=0;i<100&&!(await runner.get('job')).done;i++)await new Promise(r=>setTimeout(r,10));const result=(await store.getChat('chat')).chat.messages.at(-1);assert.equal(result.loreUsage.entries.length,3);assert(received.payload.messages[0].content.includes('角色甲'));assert(received.payload.messages[0].content.startsWith('写作要求\n\n'));assert.equal(received.payload.messages[1].role,'user');assert.equal((await store.getChat('chat')).chat.messages[0].content,'小甲走向老码头');assert.equal((await store.get()).data.presets[0].params.system,'写作要求');await lore.select(emptyLoreSelection());assert.equal((await runner.start(data)).assistant.loreUsage.entries.length,3);assert.equal(calls,1);const ledger=await readFile(join(directory,'tasks/job.json'),'utf8');assert(!ledger.includes('小甲'));await runner.shutdown();
+ const data={id:'job',messageId:'job',chatId:'chat',baseUrl:'https://example.com',payload:{model:'test',messages:[{role:'system',content:'写作要求'},{role:'user',content:'小甲走向老码头'}]},loreSelection:selection};await runner.start(data);for(let i=0;i<100&&!(await runner.get('job')).done;i++)await new Promise(r=>setTimeout(r,10));const result=(await store.getChat('chat')).chat.messages.at(-1);assert.equal(result.loreUsage.entries.length,3);assert.equal(received.payload.messages[0].content,'写作要求');assert(received.payload.messages[1].content.includes('角色甲'));assert.equal(received.payload.messages[1].role,'user');assert.equal((await store.getChat('chat')).chat.messages[0].content,'小甲走向老码头');assert.equal((await store.get()).data.presets[0].params.system,'写作要求');await lore.select(emptyLoreSelection());assert.equal((await runner.start(data)).assistant.loreUsage.entries.length,3);assert.equal(calls,1);const ledger=await readFile(join(directory,'tasks/job.json'),'utf8');assert(!ledger.includes('小甲'));await runner.shutdown();
 });
