@@ -57,8 +57,14 @@ const server=http.createServer(async(req,res)=>{
   return json(await lore.preview(data.selection,data.messages||[],worldMessages));
  }
  if(path==='/api/workspace'){
+  if(req.method==='POST'&&new URL(req.url,'http://localhost').searchParams.get('view')==='sidebar'){
+   const view=await readJSON(req,16*1024**2);
+   if(!view||typeof view!=='object'||Array.isArray(view))return json({error:'目录加载设置无效'},400);
+   if(Number.isSafeInteger(view.since)&&view.since===await workspaceStore.revision()){res.writeHead(304,{'Cache-Control':'no-store'});res.end();return;}
+   return json(publicRecord(await workspaceStore.getSidebar(view)));
+  }
   if(req.method==='GET'){const url=new URL(req.url,'http://localhost');if(url.searchParams.has('since')&&url.searchParams.get('since')===String(await workspaceStore.revision())){res.writeHead(304,{'Cache-Control':'no-store'});res.end();return;}if(url.searchParams.get('view')==='sidebar'){let expandedProjects;try{if(url.searchParams.has('expanded'))expandedProjects=JSON.parse(url.searchParams.get('expanded'));}catch{return json({error:'目录加载设置无效'},400);}if(expandedProjects!==undefined&&!Array.isArray(expandedProjects))return json({error:'目录加载设置无效'},400);return json(publicRecord(await workspaceStore.getSidebar({expandedProjects,limit:url.searchParams.get('limit')||undefined,focus:url.searchParams.get('focus')??undefined,filter:url.searchParams.has('filter')?url.searchParams.get('filter'):undefined})));}return json(publicRecord(await workspaceStore.get()));}
-  if(req.method==='PATCH'){const data=await readJSON(req,128*1024**2);let result;try{result=await workspaceStore.patch(data.changes);}catch(error){if(error.code)throw error;return json({error:error.message},400);}return json(publicResult(result),result.conflict?409:200);}
+  if(req.method==='PATCH'){const data=await readJSON(req,128*1024**2);let result;try{result=await workspaceStore.patch(data.changes,data.sidebarView&&typeof data.sidebarView==='object'?data.sidebarView:undefined);}catch(error){if(error.code)throw error;return json({error:error.message},400);}return json(publicResult(result),result.conflict?409:200);}
   if(req.method!=='PUT')return json({error:'仅支持 GET、PUT 与 PATCH'},405);
   const data=await readJSON(req,128*1024**2);
   let result;try{result=await workspaceStore.update(data.revision,data.data);}catch(error){if(error.code)throw error;return json({error:error.message},400);}

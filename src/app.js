@@ -34,6 +34,16 @@ let state={page:'chat',profile:stored.profile||{name:t('API 连接'),baseUrl:'',
 state.active=state.chats.some(c=>c.id===state.active)?state.active:state.chats[0].id;
 state.projects=stored.projects||[];state.activeProject=stored.activeProject??'*';
 state.sidebar=stored.sidebar||{expandedProjects:[],limit:15,scrollTop:0};state.listing=initialWorkspace.listing;state.sidebarLoading=false;state.chatFilter=state.sidebar.filter||'';
+const sidebarLimits=new Map(),sidebarSeen=new Set(state.chatFilter?[]:state.listing?.ids);
+let sidebarRequest=0;
+const sidebarView=()=>({
+ expandedProjects:state.sidebar.expandedProjects,
+ limit:sidebarLimits.get(''),
+ projectLimits:Object.fromEntries(sidebarLimits),
+ focus:state.activeProject,
+ filter:state.chatFilter,
+ keep:state.chatFilter?undefined:[...sidebarSeen]
+});
 if(state.activeProject!=='*'&&state.activeProject&&!state.projects.some(p=>p.id===state.activeProject))state.activeProject='*';
 state.params={...defaults,...current().params};
 state.profile.id ||= uid();
@@ -49,7 +59,7 @@ const lorePanel=createLorePanel({
 });
 let storageStatus='saved',storageMessage='';
 const workspaceSnapshot=()=>structuredClone({parameterPolicyVersion:1,profile:state.profile,profiles:state.profiles,chats:state.chats.map(chat=>{const task=generations.get(chat.id);return task&&!task.persistOutput?{...chat,messages:task.savedMessages}:chat;}),projects:state.projects,activeProject:state.activeProject,sidebar:state.sidebar,active:state.active,theme:state.theme,inspector:state.inspector,presets});
-const persistence=createWorkspacePersistence({initial:initialWorkspace,read:workspaceSnapshot,apply:data=>{
+const persistence=createWorkspacePersistence({initial:initialWorkspace,read:workspaceSnapshot,sidebarView,apply:data=>{
  const previous=new Map(state.chats.map(chat=>[chat.id,chat]));
  state.chats=data.chats.map(chat=>JSON.stringify(previous.get(chat.id))===JSON.stringify(chat)?previous.get(chat.id):chat);
  state.profiles=data.profiles;state.projects=data.projects||[];presets=data.presets;
@@ -59,7 +69,7 @@ const persistence=createWorkspacePersistence({initial:initialWorkspace,read:work
  if(!state.streaming){state.params={...defaults,...current().params,system:sessionSystemPrompt};state.draft=$('#prompt')?.value??state.draft;render();}
  else{if($('#chat-list'))$('#chat-list').innerHTML=chatList();if($('#project-nav'))$('#project-nav').outerHTML=projectNav();}
 },onSaved:(record,options)=>{
- for(const chat of state.chats){const id=options.remaps?.chats?.[chat.id];if(id){const old=chat.id,task=generations.get(old);if(task){generations.delete(old);generations.set(id,task);}if(chatDrafts.has(old)){chatDrafts.set(id,chatDrafts.get(old));chatDrafts.delete(old);}if(state.active===old)state.active=id;chat.id=id;chat.title=record.data.chats.find(c=>c.id===id)?.title||chat.title+'（冲突副本）';if(state.listing)state.listing.ids=state.listing.ids.map(value=>value===old?id:value);const conversation=$('#conversation');if(conversation?.dataset.chat===old){conversation.dataset.chat=id;const title=$('#chat-title');if(title){title.dataset.dragChat=id;title.textContent=chat.title;}}}}
+ for(const chat of state.chats){const id=options.remaps?.chats?.[chat.id];if(id){const old=chat.id,task=generations.get(old);if(task){generations.delete(old);generations.set(id,task);}if(chatDrafts.has(old)){chatDrafts.set(id,chatDrafts.get(old));chatDrafts.delete(old);}if(state.active===old)state.active=id;if(sidebarSeen.delete(old))sidebarSeen.add(id);chat.id=id;chat.title=record.data.chats.find(c=>c.id===id)?.title||chat.title+'（冲突副本）';if(state.listing)state.listing.ids=state.listing.ids.map(value=>value===old?id:value);const conversation=$('#conversation');if(conversation?.dataset.chat===old){conversation.dataset.chat=id;const title=$('#chat-title');if(title){title.dataset.dragChat=id;title.textContent=chat.title;}}}}
  if(Object.keys(options.remaps?.chats||{}).length){const list=$('#chat-list');if(list){const top=list.scrollTop;list.innerHTML=chatList();list._renderKey=sidebarRenderKey();list.scrollTop=top;}}
  for(const profile of state.profiles){const id=options.remaps?.profiles?.[profile.id];if(id){temporaryKeys[id]=temporaryKeys[profile.id];const suffix=record.data.profiles.find(p=>p.id===id)?.name.match(/（(?:冲突|恢复)副本）$/)?.[0]||'（冲突副本）';if(state.profile.id===profile.id){state.profile.id=id;state.profile.name+=suffix;}profile.id=id;profile.name+=suffix;}}
  const acknowledged=id=>options.acknowledgedProfiles?.includes(id)||options.clean&&state.page!=='connection';
@@ -107,11 +117,12 @@ async function selectProject(id){
  state.activeProject=id;
  if(id==='*')state.sidebar.expandedProjects=[];
  else if(id){const expanded=state.sidebar.expandedProjects;state.sidebar.expandedProjects=expanded.includes(id)?expanded.filter(p=>p!==id):[id,...expanded];}
- state.sidebar.scrollTop=0;await refreshSidebar();save();
+ await refreshSidebar();save();
 }
 function applySidebarRecord(record){
  const active=current(),retained=new Map(state.chats.filter(c=>c.id===active.id||generations.has(c.id)).map(c=>[c.id,c])),unsaved=state.chats.filter(c=>Array.isArray(c.messages)&&!c._etag&&c.id!==active.id);
  state.listing=record.listing;state.projects=record.data.projects;state.chats=record.data.chats.map(c=>{const keep=retained.get(c.id);if(keep){keep._etag=c._etag;return keep;}return c;});
+ if(!state.chatFilter)for(const id of state.listing?.ids||[])sidebarSeen.add(id);
  if(!state.chats.some(c=>c.id===active.id))state.chats.push(active);
  for(const task of generations.values())if(!state.chats.some(c=>c.id===task.chat.id))state.chats.push(task.chat);
  for(const chat of unsaved)if(!state.chats.some(c=>c.id===chat.id))state.chats.push(chat);
@@ -121,11 +132,29 @@ function applySidebarRecord(record){
  else if($('#chat-list')&&$('#chat-list')._renderKey!==sidebarRenderKey()){const list=$('#chat-list'),top=state.sidebarReset?state.sidebar.scrollTop:list.scrollTop;state.sidebarReset=false;list.innerHTML=chatList();list._renderKey=sidebarRenderKey();state.sidebar.scrollTop=top;restoreSidebarScroll();}
  if($('#project-nav'))$('#project-nav').outerHTML=projectNav();
 }
-function sidebarRenderKey(){return JSON.stringify({chats:state.chats.map(c=>[c.id,c.title,c.projectId]),projects:state.projects.map(p=>[p.id,p.name,sidebarCount(p.id)]),ids:state.listing?.ids,expanded:state.sidebar.expandedProjects,limit:state.sidebar.limit,focus:state.activeProject,active:state.active,remaining:state.listing?.remaining,counts:state.listing?.counts,total:state.listing?.total,filter:state.chatFilter,loading:state.sidebarLoading});}
+function sidebarRenderKey(){return JSON.stringify({chats:state.chats.map(c=>[c.id,c.title,c.projectId]),projects:state.projects.map(p=>[p.id,p.name,sidebarCount(p.id)]),ids:state.listing?.ids,expanded:state.sidebar.expandedProjects,focus:state.activeProject,active:state.active,remaining:state.listing?.remainingByGroup,counts:state.listing?.counts,total:state.listing?.total,filter:state.chatFilter,loading:state.sidebarLoading});}
 async function refreshSidebar(){
+ const request=++sidebarRequest;
  state.sidebarLoading=true;if($('#chat-list')){$('#chat-list').innerHTML=chatList();$('#chat-list')._renderKey=sidebarRenderKey();restoreSidebarScroll();}
- try{const record=await loadSidebar({...state.sidebar,focus:state.activeProject,filter:state.chatFilter});state.sidebarLoading=false;applySidebarRecord(record);persistence.acceptListing(record);}
- catch(error){state.sidebarLoading=false;toast(localizeError(error.message));if($('#chat-list'))$('#chat-list').innerHTML=chatList();}
+ try{
+  const record=await loadSidebar(sidebarView());if(request!==sidebarRequest)return;
+  state.sidebarLoading=false;applySidebarRecord(record);persistence.acceptListing(record);
+  return true;
+ }catch(error){
+  if(request!==sidebarRequest)return;
+  state.sidebarLoading=false;toast(localizeError(error.message));if($('#chat-list'))$('#chat-list').innerHTML=chatList();
+  return false;
+ }
+}
+async function loadMoreChats(group){
+ if(state.sidebarLoading||!(await flushSave())||state.sidebarLoading)return;
+ const previous=sidebarLimits.get(group),step=group?4:15;
+ const shown=state.listing?.shownByGroup?.[group]||step;
+ sidebarLimits.set(group,Math.max(previous||step,shown)+step);
+ if(await refreshSidebar()===false){
+  if(previous===undefined)sidebarLimits.delete(group);
+  else sidebarLimits.set(group,previous);
+ }
 }
 function restoreSidebarScroll(){const list=$('#chat-list');if(list){state.restoringSidebar=true;list.scrollTop=state.sidebar.scrollTop||0;requestAnimationFrame(()=>{state.restoringSidebar=false;});}}
 async function openChat(id){
@@ -143,13 +172,13 @@ async function removeChat(id){
    if(next){state.chats[state.chats.findIndex(c=>c.id===next.id)]=chat;if(!task)persistence.hydrate(chat);}else state.chats.unshift(chat);
    state.active=chat.id;state.params={...defaults,...chat.params,system:sessionSystemPrompt};
   }
-  persistence.deleteChat(id);chatDrafts.delete(id);state.chats=state.chats.filter(c=>c.id!==id);save();render();
+  persistence.deleteChat(id);chatDrafts.delete(id);sidebarSeen.delete(id);state.chats=state.chats.filter(c=>c.id!==id);save();render();
  }catch(error){toast(localizeError(error.message));}
 }
 async function moveChatTo(id,projectId){
  if(projectId&&!state.projects.some(p=>p.id===projectId))return;
  if(!(await flushSave()))return;const chat=state.chats.find(c=>c.id===id);if(!chat||(chat.projectId||'')===projectId)return;
- chat.projectId=projectId;state.activeProject=projectId;
+ chat.projectId=projectId;state.activeProject=projectId;sidebarSeen.add(id);
  if(projectId)state.sidebar.expandedProjects=[projectId,...state.sidebar.expandedProjects.filter(p=>p!==projectId)];
  save();if(await flushSave())render();
 }
@@ -188,12 +217,19 @@ const generationIndicator=()=>`<span class="chat-generation-spinner" role="statu
 function chatRow(c,nested=false){return ui`<div class="chat-item ${nested?'nested-chat':''} ${c.id===state.active?'selected':''}"><button data-chat="${esc(c.id)}" data-drag-chat="${esc(c.id)}" draggable="true" class="chat-open" title="${esc(c.title)}"><span class="truncate grow">${esc(c.title)}</span>${generations.has(c.id)?generationIndicator():''}</button><button class="icon-btn chat-rename" data-rename-chat="${esc(c.id)}" title="重命名对话" aria-label="${t('重命名对话')} ${esc(c.title)}">${icon('edit')}</button><button class="icon-btn chat-delete" data-delete-chat="${esc(c.id)}" title="删除对话" aria-label="删除 ${esc(c.title)}">${icon('close')}</button></div>`;}
 function refreshGenerationIndicators(){for(const row of $$('#chat-list [data-chat]')){const indicator=$('.chat-generation-spinner',row);if(generations.has(row.dataset.chat)){if(!indicator)row.insertAdjacentHTML('beforeend',generationIndicator());}else indicator?.remove();}}
 function chatList(){
- const expanded=state.sidebar.expandedProjects,focus=state.activeProject,priority=focus===''?['',...expanded]:[...(expanded.includes(focus)?[focus]:[]),...expanded.filter(id=>id!==focus),''];
- const ids=new Set(state.listing?.ids||[]),candidates=state.chats.filter(c=>(ids.has(c.id)||!c._etag)&&c.title.toLowerCase().includes(state.chatFilter.toLowerCase()));
- const visible=priority.flatMap(id=>candidates.filter(c=>(c.projectId||'')===id)).slice(0,state.sidebar.limit),groups=new Map(priority.map(id=>[id,visible.filter(c=>(c.projectId||'')===id)]));
- const projects=state.projects.map(p=>{const open=expanded.includes(p.id),chats=groups.get(p.id)||[];return ui`<section class="chat-folder" data-folder="${esc(p.id)}"><div class="project-row ${focus===p.id?'selected':''}" data-drop-project="${esc(p.id)}"><button class="project-select" data-project="${esc(p.id)}" aria-expanded="${open}" title="${esc(p.name)}">${icon(open?'down':'chevron')}${icon('folder')}<span class="truncate grow">${esc(p.name)}</span><small>${sidebarCount(p.id)}</small></button>${ib(t('项目设置'),'project-settings:'+p.id,'settings')}</div>${open?`<div class="folder-chats" data-drop-project="${esc(p.id)}">${chats.map(c=>chatRow(c,true)).join('')}${!chats.length?ui`<p class="folder-empty">${state.chatFilter?t('没有匹配的对话'):sidebarCount(p.id)?t('加载更多后显示'):t('暂无对话')}</p>`:''}</div>`:''}</section>`;}).join('');
+ const expanded=state.sidebar.expandedProjects,focus=state.activeProject;
+ const ids=new Set(state.listing?.ids||[]),groups=new Map(),filter=state.chatFilter.toLowerCase();
+ for(const chat of state.chats){
+  if((!ids.has(chat.id)&&chat._etag)||!chat.title.toLowerCase().includes(filter))continue;
+  const group=chat.projectId||'';
+  if(!groups.has(group))groups.set(group,[]);
+  groups.get(group).push(chat);
+ }
+ const more=group=>state.listing?.remainingByGroup?.[group]>0?`<button class="load-more" data-action="load-more" data-sidebar-group="${esc(group)}" ${state.sidebarLoading?'disabled':''}>${t('加载更多')}${icon('down')}</button>`:'';
+ const empty=group=>`<p class="folder-empty">${filter?t('没有匹配的对话'):sidebarCount(group)?t('加载中…'):t('暂无对话')}</p>`;
+ const projects=state.projects.map(p=>{const open=expanded.includes(p.id),chats=groups.get(p.id)||[];return ui`<section class="chat-folder" data-folder="${esc(p.id)}"><div class="project-row ${focus===p.id?'selected':''}" data-drop-project="${esc(p.id)}"><button class="project-select" data-project="${esc(p.id)}" aria-expanded="${open}" title="${esc(p.name)}">${icon(open?'down':'chevron')}${icon('folder')}<span class="truncate grow">${esc(p.name)}</span><small>${sidebarCount(p.id)}</small></button>${ib(t('项目设置'),'project-settings:'+p.id,'settings')}</div>${open?`<div class="folder-chats" data-drop-project="${esc(p.id)}">${chats.length?chats.map(c=>chatRow(c,true)).join(''):empty(p.id)}${more(p.id)}</div>`:''}</section>`;}).join('');
  const root=groups.get('')||[];
- return ui`${projects}<section class="ungrouped-chats" data-drop-project=""><button class="ungrouped-heading" data-project=""><span>未分组</span><small>${sidebarCount('')}</small></button>${root.map(c=>chatRow(c)).join('')}${!root.length?`<p class="folder-empty">${state.chatFilter?t('没有匹配的对话'):sidebarCount('')?t('加载更多后显示'):t('暂无对话')}</p>`:''}</section>${state.listing?.remaining>0?`<button class="load-more" data-action="load-more" ${state.sidebarLoading?'disabled':''}>${state.sidebarLoading?t('加载中…'):t('加载更多')}${icon('down')}</button>`:''}${state.sidebarLoading?`<p class="folder-empty" role="status">${t('加载中…')}</p>`:''}`;
+ return ui`${projects}<section class="ungrouped-chats" data-drop-project=""><button class="ungrouped-heading" data-project=""><span>未分组</span><small>${sidebarCount('')}</small></button>${root.length?root.map(c=>chatRow(c)).join(''):empty('')}${more('')}</section>${state.sidebarLoading?`<p class="folder-empty" role="status">${t('加载中…')}</p>`:''}`;
 }
 function topbar(){const titles={chat:current().title,models:t('模型库'),connection:t('API 连接'),logs:t('请求日志'),settings:t('偏好设置')};return ui`<header class="topbar">${ib(t('展开导航'),'sidebar','menu','mobile-only')}<div class="breadcrumb"><span class="section-name">${esc(state.projects.find(p=>p.id===current().projectId)?.name||t('工作空间'))}</span><span class="slash">/</span><strong class="truncate" id="chat-title" draggable="true" data-drag-chat="${esc(current().id)}" title="${t('拖动对话到文件夹')}">${esc(titles[state.page])}</strong></div><div class="actions">${state.page==='chat'?`<button class="model-picker" data-action="pick-model">${icon('box')}<span class="truncate">${state.model?esc(modelName(state.model)):t('选择模型')}</span>${icon('down')}</button>${ib(t('移动对话到项目'),'move-chat','folder')}${ib(t('复制第一条用户消息'),'copy-first-user','copy','copy-first-action')}${ib(t('参数设置'),'inspector','panel')}`:`<span class="badge purple">${state.native?t('LM Studio 原生 + OpenAI'):state.connected?(isVertexBase(state.profile.baseUrl)?'Vertex AI Express':isGoogleBase(state.profile.baseUrl)?'Google Gemini (AI Studio)':t('OpenAI 兼容')):t('工作台')}</span>`}</div></header>`;}
 function renderPage(previous=conversationScroll?.snapshot()){const el=$('#main-page');if(!el)return;el.className=state.page==='chat'?'chat-page':'page';if(state.page==='chat')el.innerHTML=chatPage();else if(state.page==='connection')el.innerHTML=connectionPage();else if(state.page==='models')el.innerHTML=modelsPage();else if(state.page==='logs')el.innerHTML=logsPage();else el.innerHTML=settingsPage();bindPage();bindConversationScroll(previous);lorePanel.refresh();}
@@ -262,7 +298,7 @@ async function onClick(e){const el=e.target.closest('button,[data-action]');if(!
  if(action.startsWith('view-lore:'))return lorePanel.open(action.slice('view-lore:'.length));
  if(action.startsWith('edit-message:'))return editMessage(action.split(':')[1]);
  if(action.startsWith('regenerate:'))return regenerate(action.split(':')[1]);
- switch(action){case 'load-more':if(state.sidebarLoading)return;if(!(await flushSave()))return;state.sidebar.limit+=15;await refreshSidebar();save();break;case 'new-project':createProject();break;case 'move-chat':moveChat();break;case 'new-chat':{rememberDraft();++openChatSequence;const c=freshChat();c.projectId=state.activeProject==='*'?'':state.activeProject;if(c.projectId)state.sidebar.expandedProjects=[c.projectId,...state.sidebar.expandedProjects.filter(id=>id!==c.projectId)];c.params={...state.params,system:sessionSystemPrompt};c.model=state.model;state.chats.unshift(c);state.active=c.id;state.draft='';state.attachments=[];save();go('chat');$('#prompt')?.focus();}break;
+ switch(action){case 'load-more':return loadMoreChats(el.dataset.sidebarGroup);case 'new-project':createProject();break;case 'move-chat':moveChat();break;case 'new-chat':{rememberDraft();++openChatSequence;const c=freshChat();c.projectId=state.activeProject==='*'?'':state.activeProject;if(c.projectId)state.sidebar.expandedProjects=[c.projectId,...state.sidebar.expandedProjects.filter(id=>id!==c.projectId)];c.params={...state.params,system:sessionSystemPrompt};c.model=state.model;state.chats.unshift(c);state.active=c.id;state.draft='';state.attachments=[];save();go('chat');$('#prompt')?.focus();}break;
  case 'send':send();break;case 'stop':{const task=generations.get(state.active);if(task?.remote)stopServerGeneration(task);else state.controller?.abort();}break;case 'pick-model':pickModel();break;case 'connect-page':go('connection');break;case 'models-page':go('models');break;case 'discover':discover();break;case 'refresh-models':discover();break;case 'save-connection':readConnectionForm();storeConnection();if(await flushSave())toast(t('连接已保存'));break;case 'retry-save':await flushSave();break;case 'import-browser':await importBrowserData();break;case 'disconnect':disconnect();break;
  case 'inspector':if(innerWidth<=1120){if(!$('.inspector')){state.inspector=true;render();}$('#shell').classList.toggle('show-inspector');}else{state.inspector=!state.inspector;save();render();}break;
  case 'sidebar':$('#shell').classList.toggle('show-sidebar');restoreSidebarScroll();break;case 'close-drawers':$('#shell').classList.remove('show-sidebar','show-inspector');break;
@@ -678,18 +714,18 @@ function parseModelPreset(data){
  return out;
 }
 let pollingWorkspace=false;
-const canPullWorkspace=()=>!generations.size&&!state.preparing&&!state.connecting&&!persistence.dirty&&!state.draggingChatId&&state.page!=='connection'&&!$('#modal-root')?.textContent;
+const canPullWorkspace=()=>!generations.size&&!state.preparing&&!state.connecting&&!persistence.dirty&&!state.draggingChatId&&!state.sidebarLoading&&state.page!=='connection'&&!$('#modal-root')?.textContent;
 async function pullWorkspace(){
  if(pollingWorkspace||!canPullWorkspace())return;pollingWorkspace=true;
- const generation=persistence.generation,activeId=state.active;
+ const generation=persistence.generation,activeId=state.active,request=sidebarRequest;
  try{
-  const record=await loadSidebar({...state.sidebar,focus:state.activeProject,filter:state.chatFilter,since:persistence.revision});
-  if(!record||!canPullWorkspace()||generation!==persistence.generation||state.active!==activeId)return;
+  const record=await loadSidebar({...sidebarView(),since:persistence.revision});
+  if(!record||!canPullWorkspace()||generation!==persistence.generation||state.active!==activeId||request!==sidebarRequest)return;
   const previous=current(),summary=record.data.chats.find(c=>c.id===activeId);let active=previous;
   if(previous._etag&&(!summary||summary._etag!==previous._etag)){
    try{active=await loadChat(activeId);}catch(error){if(!/不存在/.test(error.message))throw error;active=record.activeId?await loadChat(record.activeId):freshChat();}
   }
-  if(!canPullWorkspace()||generation!==persistence.generation||state.active!==activeId)return;
+  if(!canPullWorkspace()||generation!==persistence.generation||state.active!==activeId||request!==sidebarRequest)return;
   const i=record.data.chats.findIndex(c=>c.id===active.id);if(i<0)record.data.chats.push(active);else record.data.chats[i]=active;
   record.data.active=active.id;
   Object.assign(record.data,{sidebar:{...state.sidebar},activeProject:state.activeProject,theme:state.theme,inspector:state.inspector,profile:record.data.profiles?.find(p=>p.id===state.profile.id)||state.profile});
