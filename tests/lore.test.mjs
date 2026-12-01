@@ -65,6 +65,22 @@ test('an established world sends background sections and real characters without
  assert.deepEqual(picked.usage.entries.filter(e=>e.type==='character').map(e=>e.title),['候选3']);
  assert.deepEqual(picked.usage.entries.filter(e=>e.type==='scene').map(e=>e.title),['旧港口']);
  assert(!picked.text.includes('角色与地点速览'));
+ const nameOnly=resolveLore(books,{...emptyLoreSelection(),enabled:true},[initial,{role:'assistant',content:'候选2、候选3，地点是书房或者旧港口'},{role:'user',content:'候选3'}]);
+ assert.deepEqual(nameOnly.usage.entries.filter(e=>e.type==='character').map(e=>e.title),['候选3']);
+ assert(!nameOnly.usage.entries.some(e=>e.type==='scene'));
+});
+test('random draws sample the enabled library, honor count, and are stable between a preview and its request',()=>{
+ const {books,book}=fixture(),template=book.entries.find(e=>e.type==='character');
+ const pool=Array.from({length:10},(_,i)=>({...template,id:(i+1).toString(16).repeat(24),title:`角色${i+1}`,aliases:[`角色${i+1}`]}));
+ book.entries.push(...pool);
+ const selection={...emptyLoreSelection(),enabled:true,excluded:[pool[0].id]};
+ const messages=[{role:'user',content:'在 World 开场'},{role:'assistant',content:'角色2、角色3、角色4在旧港口。'},{role:'user',content:'随机给我5个角色'}];
+ const sample=seed=>resolveLore(books,{...selection,drawId:seed},messages).usage.entries.filter(entry=>entry.reason==='资料库角色候选').map(entry=>entry.id);
+ const first=sample('preview-seed');
+ assert.equal(first.length,5);assert.equal(new Set(first).size,5);assert(!first.includes(pool[0].id));
+ assert.deepEqual(sample('preview-seed'),first);
+ assert(new Set(['draw-1','draw-2','draw-3','draw-4'].map(seed=>sample(seed).join(','))).size>1);
+ assert.equal(resolveLore(books,selection,messages).usage.entries.some(entry=>entry.type==='scene'),false);
 });
 test('automatic detection honors blocked categories and entries, supports pins and literal world aliases in existing source metadata',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};

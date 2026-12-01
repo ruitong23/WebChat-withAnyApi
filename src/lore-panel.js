@@ -3,6 +3,8 @@ const labels={background:'背景',scene:'场景',character:'角色'};
 const empty=()=>({enabled:false,scope:'auto',books:[],types:{background:true,scene:true,character:true},excluded:[],pinned:[],budget:12000});
 export function createLorePanel({messages,draft,onError=()=>{}}){
  let books=[],selection=empty(),loaded=false,loadError='',preview=null,tab='auto',query='',focusMessage='',revision=0,previewTimer,previewSeq=0,saveQueue=Promise.resolve(),saveState='';
+ const nextDrawId=()=>Array.from(crypto.getRandomValues(new Uint32Array(4)),value=>value.toString(16).padStart(8,'0')).join('');
+ let drawId=nextDrawId();
  const dialog=document.createElement('dialog');dialog.id='lore-drawer';dialog.className='lore-drawer';dialog.setAttribute('aria-labelledby','lore-title');document.body.append(dialog);
  const request=async(path,method='GET',data)=>{const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),signal:AbortSignal.timeout(20000)});const value=await response.json();if(!response.ok)throw new Error(value.error||'资料加载失败');return value;};
  const init=async()=>{try{const result=await request('/api/lore');books=result.books;if(!loaded)selection={...result.selection,scope:result.selection.scope||'auto'};loaded=true;loadError='';}catch(error){loadError=error.message;}if(dialog.open)render();};
@@ -34,7 +36,7 @@ export function createLorePanel({messages,draft,onError=()=>{}}){
    const asText=m=>({role:m.role,content:typeof m.content==='string'?m.content:(m.content||[]).filter(p=>p.type==='text').map(p=>p.text).join('\n')});
    const recent=context.slice(-6).map(asText);
    const worldMessages=context.filter(m=>m.role==='user').map(asText);
-   const result=await request('/api/lore/preview','POST',{selection:structuredClone(selection),messages:recent,worldMessages});
+   const result=await request('/api/lore/preview','POST',{selection:{...structuredClone(selection),drawId},messages:recent,worldMessages});
    if(seq!==previewSeq)return;
    preview=result;
    if(dialog.open&&tab!=='history')render();
@@ -61,5 +63,5 @@ export function createLorePanel({messages,draft,onError=()=>{}}){
  });
  dialog.addEventListener('input',event=>{if(event.target.id==='lore-search'){query=event.target.value;render();}});
  dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left)dialog.close();}});
- return {async open(messageId=''){await ready;tab=messageId?'history':'auto';focusMessage=messageId;render();if(!dialog.open)dialog.showModal();refresh();},refresh,usageChanged(){if(dialog.open&&tab==='history')render();},async getSelection(){await ready;if(!loaded)throw new Error(loadError||'无法加载资料选择');return structuredClone(selection);}};
+ return {async open(messageId=''){await ready;tab=messageId?'history':'auto';focusMessage=messageId;render();if(!dialog.open)dialog.showModal();refresh();},refresh,usageChanged(){if(dialog.open&&tab==='history')render();},async getSelection(){await ready;if(!loaded)throw new Error(loadError||'无法加载资料选择');const outgoing={...structuredClone(selection),drawId};drawId=nextDrawId();return outgoing;}};
 }

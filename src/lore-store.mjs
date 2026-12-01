@@ -157,12 +157,32 @@ function worldIndex(book,remainingCards,scenes,budget){
  return {id:hash(book.id+':world-index').slice(0,24),bookId:book.id,bookName:book.name,title,type:remainingCards.length?'character':'scene',reason:'从资料库生成',tokens:estimateLoreTokens(excerpt),excerpt,partial:lines.length<remainingCards.length+scenes.length};
 }
 
+function randomCastRequest(text){
+ if(!/随机[^。！？\n]{0,32}(?:挑|选|抽|角色|人物|候选|[个名位])|重抽|再抽|换[一这]批|\b(?:random(?:ly)?[^.!?\n]{0,35}(?:pick|choose|character)|reroll)\b/iu.test(text))return null;
+ const count=text.match(/(?:随机|重抽|再抽|给我|挑|选|抽)[^。！？\n\d一二两三四五六七八九十]{0,16}(\d+|[一二两三四五六七八九十]{1,3})\s*(?:个|名|位|characters?)/iu)?.[1];
+ const numerals={一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
+ if(!count)return 3;
+ if(/^\d+$/.test(count))return Math.max(1,Number(count));
+ if(!count.includes('十'))return numerals[count]||3;
+ const [tens,units]=count.split('十');return (numerals[tens]||1)*10+(numerals[units]||0);
+}
+
+function isCharacterChoice(text,characters){
+ const normalized=normalizeText(text).trim();
+ if(/^(?:我(?:想|要)?\s*)?(?:选(?:择)?|扮演|用)\s*/u.test(normalized))return characters.some(entry=>matchAlias(normalized,entry));
+ const name=normalized.replace(/[。！!，,\s]+$/u,'');
+ return characters.some(entry=>normalizeText(matchAlias(name,entry)||'')===name)&&Boolean(name);
+}
+
 export function resolveLore(books,selection,messages=[],worldMessages=messages){
+ const drawId=typeof selection?.drawId==='string'&&/^[\w-]{1,100}$/.test(selection.drawId)?selection.drawId:randomUUID();
  selection=validateLoreSelection(selection);const usage={enabled:selection.enabled,scope:selection.scope,books:[],entries:[],skipped:[],tokens:0,budget:selection.budget};
  if(!selection.enabled)return {usage,text:'',candidates:[]};
  const chosen=new Set(selection.books),excluded=new Set(selection.excluded),pinned=new Set(selection.pinned);
  const recentTurns=messages.filter(m=>m.role==='user'||m.role==='assistant').slice(-6);
  const recentUserTexts=recentTurns.filter(message=>message.role==='user').map(message=>normalizeText(messageText(message))).reverse();
+ const latestUser=recentUserTexts[0]||'';
+ const requestedDraw=selection.types.character?randomCastRequest(latestUser):null;
  const recent=normalizeText(recentTurns.map(messageText).join('\n'));
  const candidates=[];
  let searchable=books.filter(book=>selection.scope==='auto'||chosen.has(book.id));
@@ -188,11 +208,14 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
   const signal=book.entries.find(entry=>!excluded.has(entry.id)&&selection.types[entry.type]&&(pinned.has(entry.id)||hits.get(entry.id)&&(entry.type!=='background'||!entry.always&&backgroundMatches.get(hits.get(entry.id).normalize('NFKC').toLowerCase())?.size===1)));
   if(selection.scope==='auto'&&!worldHit&&!signal)continue;
   usage.books.push({id:book.id,name:book.name,reason:selection.scope==='manual'?'手动限定':worldHit?'命中世界名：'+worldHit:selection.pinned.includes(signal.id)?'固定资料：'+signal.title:'命中资料：'+signal.title});
+  const characters=book.entries.filter(entry=>entry.type==='character');
+  const chosenAt=recentTurns.findLastIndex(turn=>turn.role==='user'&&isCharacterChoice(messageText(turn),characters));
+  const scopedText=requestedDraw?latestUser:chosenAt>=0?normalizeText(recentTurns.slice(chosenAt).map(messageText).join('\n')):null;
   const latestMatches=new Map();
   for(const type of ['character','scene']){
    if(!selection.types[type])continue;
    const entries=book.entries.filter(entry=>entry.type===type&&!excluded.has(entry.id));
-   for(const text of recentUserTexts){
+   for(const text of requestedDraw?[latestUser]:recentUserTexts){
     const matches=new Map();
     for(const entry of entries){
      const hit=matchAlias(text,entry);
@@ -202,7 +225,7 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
    }
   }
   for(const entry of book.entries){
-   const hit=latestMatches.has(entry.type)?latestMatches.get(entry.type).get(entry.id):hits.get(entry.id);
+   const hit=requestedDraw&&entry.type==='character'?undefined:latestMatches.has(entry.type)?latestMatches.get(entry.type).get(entry.id):scopedText!==null?matchAlias(scopedText,entry):hits.get(entry.id);
    if(!entry.always&&!hit&&!pinned.has(entry.id))continue;
    const reason=pinned.has(entry.id)?'手动固定':entry.always?'世界基础背景':'命中称呼：'+hit;
    candidates.push({...entry,reason,allowed:!excluded.has(entry.id)&&selection.types[entry.type]});
@@ -223,17 +246,22 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
    candidates.push({...entry,foundation:topic,allowed:true,reason:'世界概况 · '+topic});
   }
  }
- const roster=enabledEntries.filter(entry=>entry.type==='character').sort((a,b)=>a.title.localeCompare(b.title,'zh-CN'));
- if(roster.length&&!hasCast){
-  for(const entry of roster.slice(0,3))candidates.push({...entry,allowed:true,reason:'资料库角色候选',roster:true});
+ const roster=enabledEntries.filter(entry=>entry.type==='character');
+ const eligible=roster.filter(entry=>!pinned.has(entry.id));
+ if(eligible.length&&(!hasCast||requestedDraw)){
+  const maximumByBudget=Math.max(1,Math.floor(selection.budget*.35/160));
+  const drawCount=Math.min(requestedDraw||3,eligible.length,maximumByBudget);
+  const draw=eligible.map(entry=>({entry,rank:hash(`${drawId}:${entry.id}`)})).sort((a,b)=>a.rank.localeCompare(b.rank)).slice(0,drawCount);
+  for(const [drawOrder,{entry}] of draw.entries())candidates.push({...entry,allowed:true,reason:'资料库角色候选',roster:true,drawOrder});
  }
- candidates.sort((a,b)=>Number(pinned.has(b.id))-Number(pinned.has(a.id))||Number(b.type==='character')-Number(a.type==='character')||Number(b.always)-Number(a.always)||a.id.localeCompare(b.id));
+ candidates.sort((a,b)=>Number(pinned.has(b.id))-Number(pinned.has(a.id))||Number(b.type==='character')-Number(a.type==='character')||Number(b.always)-Number(a.always)||(a.drawOrder??-1)-(b.drawOrder??-1)||a.id.localeCompare(b.id));
  const absentCards=hasCast?[]:roster.filter(entry=>!candidates.some(candidate=>candidate.id===entry.id&&candidate.allowed));
  const sceneExamples=!hasCast&&namedWorlds.size===1&&!candidates.some(entry=>entry.type==='scene'&&entry.allowed)?enabledEntries.filter(entry=>entry.type==='scene').slice(0,8):[];
  const index=book?worldIndex(book,absentCards,sceneExamples,Math.min(900,Math.floor(selection.budget/6))):null;
  const blocks=[];
  let remaining=selection.budget-(index?.tokens||0);
- const rosterLimit=Math.floor(selection.budget/10);
+ const numberDrawn=candidates.filter(entry=>entry.roster).length;
+ const rosterLimit=Math.floor(selection.budget*.35/Math.max(3,numberDrawn));
  const foundationCount=candidates.filter(entry=>entry.allowed&&(entry.foundation||entry.always)&&!/模拟原则/.test(entry.source)).length;
  const foundationLimit=foundationCount>1?Math.min(650,Math.floor(selection.budget*.48/foundationCount)):1800;
  for(const entry of candidates){
