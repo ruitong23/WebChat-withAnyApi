@@ -8,7 +8,12 @@ export async function loadWorkspace(){
  return record;
 }
 export async function loadChat(id){const response=await fetch('/api/chats/'+encodeURIComponent(id),{cache:'no-store',signal:AbortSignal.timeout(15000)});const result=await response.json();if(!response.ok)throw new Error(result.error||unavailableMessage);return {...result.chat,_etag:result._etag};}
-export async function loadSidebar({expandedProjects,limit,focus,filter='',since}){const query=new URLSearchParams({view:'sidebar',expanded:JSON.stringify(expandedProjects),limit:String(limit),focus,filter});if(since!==undefined)query.set('since',since);const response=await fetch('/api/workspace?'+query,{cache:'no-store',signal:AbortSignal.timeout(15000)});if(response.status===304)return null;if(!response.ok)throw new Error(unavailableMessage);return response.json();}
+export async function loadSidebar(view){
+ const response=await fetch('/api/workspace?view=sidebar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(view),cache:'no-store',signal:AbortSignal.timeout(15000)});
+ if(response.status===304)return null;
+ if(!response.ok)throw new Error(unavailableMessage);
+ return response.json();
+}
 
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 // Merge different chats/connections without allowing an older device to overwrite
@@ -38,8 +43,8 @@ export function mergeWorkspace(base,local,remote){
  return {data:result,conflicts};
 }
 
-export function createWorkspacePersistence({initial,read,apply,onStatus,onSaved}){
- if(initial.partial)return createPartialPersistence({initial,read,onStatus,onSaved});
+export function createWorkspacePersistence({initial,read,apply,onStatus,onSaved,sidebarView}){
+ if(initial.partial)return createPartialPersistence({initial,read,onStatus,onSaved,sidebarView});
  let record=initial,generation=0,saved=0,timer=0,inFlight=null,blocked=false;
  const status=(state,message='')=>onStatus?.(state,message);
  const schedule=delay=>{if(!timer&&!blocked)timer=setTimeout(()=>{timer=0;flush();},delay);};
@@ -70,7 +75,7 @@ export function createWorkspacePersistence({initial,read,apply,onStatus,onSaved}
 
 const clean=value=>{const {_etag,...rest}=value;return rest;};
 const cleanProfile=value=>{const {_etag,hasKey,...rest}=value;return rest;};
-function createPartialPersistence({initial,read,onStatus,onSaved}){
+function createPartialPersistence({initial,read,onStatus,onSaved,sidebarView}){
  let baseline=structuredClone(initial.data),latestRecord=initial,generation=0,saved=0,timer=0,inFlight=null,blocked=false;
  const deletions=new Map(),moves=[],keys=new Map();let clearKeys=false;
  const schedule=delay=>{if(!timer&&!blocked)timer=setTimeout(()=>{timer=0;flush();},delay);};
@@ -99,7 +104,7 @@ function createPartialPersistence({initial,read,onStatus,onSaved}){
  async function flush({keepalive=false}={}){
   if(inFlight)return inFlight;clearTimeout(timer);timer=0;if(generation===saved)return true;blocked=false;onStatus?.('saving');
   inFlight=(async()=>{
-   const snapshot=read(),sent=generation,changes=changesFor(snapshot),body=JSON.stringify({changes});
+   const snapshot=read(),sent=generation,changes=changesFor(snapshot),body=JSON.stringify({changes,sidebarView:sidebarView?.()});
    if(!Object.keys(changes.settings).length&&!changes.chats.length&&!changes.projects.length&&!changes.moves.length&&!changes.profiles.length&&!changes.clearKeys){baseline=snapshot;saved=sent;onSaved?.(latestRecord,{clean:true,etags:{},projectEtags:{}});onStatus?.('saved');return true;}
    const response=await fetch('/api/workspace',{method:'PATCH',headers:{'Content-Type':'application/json'},body,keepalive:keepalive&&new Blob([body]).size<60000,signal:AbortSignal.timeout(20000)});
    let result;try{result=await response.json();}catch{throw new Error(unavailableMessage);}

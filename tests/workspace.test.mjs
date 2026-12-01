@@ -113,18 +113,27 @@ test('server save rebases disjoint edits and keeps conflicting local content ava
  assert.equal(local.chats[0].messages[0].content,'local changed');assert.equal(remote.data.chats[0].messages[0].content,'remote changed');
  assert.equal(statuses.at(-1)[0],'error');assert.match(statuses.at(-1)[1],/导出/);mocked.mock.restore();
 });
-test('sidebar pages share one limit across folders and do not read conversation bodies',async()=>{
+test('sidebar pages retain shown titles with independent folder limits and do not read conversation bodies',async()=>{
  const dir=await mkdtemp(join(fixtureRoot,'paging-')),path=join(dir,'workspace.json');
  try{
   const store=createWorkspaceStore(path),projects=[{id:'p',name:'P'},{id:'q',name:'Q'}],chats=Array.from({length:40},(_,i)=>({...chat('c'+i),projectId:i<15?'p':i<30?'q':''}));
   await store.update(0,{projects,chats});
   let result=await store.getSidebar();assert.equal(result.data.chats.length,10);assert(result.data.chats.every(c=>!c.projectId&&c.messages===undefined));
-  result=await store.getSidebar({expandedProjects:['p'],limit:15,focus:'p'});assert.equal(result.data.chats.length,15);assert(result.data.chats.every(c=>c.projectId==='p'));assert.equal(result.listing.remaining,10);
-  result=await store.getSidebar({expandedProjects:['p','q'],limit:30,focus:'q'});assert.equal(result.data.chats.length,30);assert.equal(result.data.chats.filter(c=>!c.projectId).length,0);assert.equal(result.data.chats[0].projectId,'q');
+  result=await store.getSidebar({expandedProjects:['p']});
+  assert.deepEqual({...result.listing.shownByGroup},{'':10,p:4});
+  assert.deepEqual({...result.listing.remainingByGroup},{'':0,p:11});
+  const view={expandedProjects:['p','q'],projectLimits:{p:8},keep:['c10']};
+  result=await store.getSidebar(view);
+  assert.deepEqual({...result.listing.shownByGroup},{'':10,p:9,q:4});
+  assert(result.listing.ids.includes('c10'));
   await rm(join(dir,conversationPath(chats[39])));
-  assert.equal((await store.getSidebar({expandedProjects:['p'],limit:15})).data.chats.length,15,'Unloaded broken chat files are not touched while listing');
+  assert.equal((await store.getSidebar({expandedProjects:['p']})).data.chats.length,14,'Listing only uses the catalog even if a body is missing');
   const settings={sidebar:{limit:30,expandedProjects:['p','q'],scrollTop:123},activeProject:'q'};
-  assert(!(await store.patch({settings})).conflict);result=await createWorkspaceStore(path).getSidebar();assert.equal(result.listing.limit,30);assert.deepEqual(result.listing.expandedProjects,['p','q']);assert.equal(result.data.sidebar.scrollTop,123);
+  const saved=await store.patch({settings},view);
+  assert(!saved.conflict);assert.deepEqual({...saved.record.listing.shownByGroup},{'':10,p:9,q:4});
+  result=await createWorkspaceStore(path).getSidebar();
+  assert.equal(result.listing.limit,15);assert.deepEqual(result.listing.expandedProjects,['p','q']);assert.equal(result.data.sidebar.scrollTop,123);
+  assert.deepEqual({...result.listing.shownByGroup},{'':10,p:4,q:4});
   const selected=await store.getChat('c0');assert.equal(selected.chat.messages[0].content,'c0');
   const updated={...selected.chat,title:'Edited alone'};await store.patch({chats:[{id:'c0',baseEtag:selected._etag,chat:updated}]});
   const meta=(await store.getSidebar({expandedProjects:['p'],limit:15})).data.chats.find(c=>c.id==='c0');

@@ -95,17 +95,33 @@ export function createWorkspaceStore(filePath){
  const page=(index,options={})=>{
   const projects=(index.data.projects||[]).map(p=>({id:p.id,name:p.name,created:p.created,path:projectPath(p.id),_etag:p._etag})),ids=new Set(projects.map(p=>p.id));
   const saved=index.data.sidebar||{limit:15,expandedProjects:ids.has(index.data.activeProject)?[index.data.activeProject]:[],scrollTop:0};
-  const expanded=[...new Set(options.expandedProjects??saved.expandedProjects)].filter(id=>ids.has(id));
-  const limit=Math.trunc(Math.max(15,Math.min(100000,Number(options.limit??saved.limit)||15))),focus=options.focus??index.data.activeProject;
+  const expanded=[...new Set(Array.isArray(options.expandedProjects)?options.expandedProjects:saved.expandedProjects)].filter(id=>ids.has(id));
+  const pageSize=(value,minimum)=>Math.trunc(Math.max(minimum,Math.min(100000,typeof value==='number'||typeof value==='string'?Number(value)||minimum:minimum)));
+  const limit=pageSize(options.limit,15),focus=options.focus??index.data.activeProject;
   const priority=focus===''?['',...expanded]:[...(expanded.includes(focus)?[focus]:[]),...expanded.filter(id=>id!==focus),''];
-  const queryFilter=String(options.filter??saved.filter??''),filter=queryFilter.toLowerCase(),all=index.data.chats||[],counts=Object.fromEntries(['',...ids].map(id=>[id,0])),groups=new Map(priority.map(id=>[id,[]]));
-  for(const chat of all){const id=chat.projectId||'';counts[id]=(counts[id]||0)+1;if(groups.has(id)&&(!filter||chat.title.toLowerCase().includes(filter)))groups.get(id).push(chat);}
-  const eligible=priority.flatMap(id=>groups.get(id).sort((a,b)=>(time(b.lastOutputAt)||time(b.created))-(time(a.lastOutputAt)||time(a.created))));
-  const visible=eligible.slice(0,limit),summaries=visible.map(({path,...c})=>c);
-  return {...index,partial:true,data:{...index.data,projects,chats:summaries,sidebar:{...saved,expandedProjects:expanded,limit,filter:queryFilter}},listing:{ids:visible.map(c=>c.id),limit,expandedProjects:expanded,total:all.length,eligible:eligible.length,remaining:Math.max(0,eligible.length-visible.length),counts},activeId:all.some(c=>c.id===index.data.active)?index.data.active:visible[0]?.id||all[0]?.id||''};
+  const queryFilter=typeof options.filter==='string'?options.filter:saved.filter||'';
+  const filter=queryFilter.toLowerCase(),all=index.data.chats||[];
+  const keep=new Set(!filter&&Array.isArray(options.keep)?options.keep:[]);
+  const counts=Object.fromEntries(['',...ids].map(id=>[id,0]));
+  const groups=new Map(priority.map(id=>[id,[]])),remainingByGroup=Object.create(null),shownByGroup=Object.create(null);
+  for(const chat of all){
+   const id=chat.projectId||'';counts[id]++;
+   if(groups.has(id)&&(!filter||chat.title.toLowerCase().includes(filter)))groups.get(id).push(chat);
+  }
+  let eligible=0;
+  const visible=priority.flatMap(id=>{
+   const chats=groups.get(id).sort((a,b)=>(time(b.lastOutputAt)||time(b.created))-(time(a.lastOutputAt)||time(a.created)));
+   const projectLimit=object(options.projectLimits)&&Object.hasOwn(options.projectLimits,id)?options.projectLimits[id]:undefined;
+   const size=id?pageSize(projectLimit,4):limit;
+   const shown=chats.filter((chat,index)=>index<size||keep.has(chat.id));
+   eligible+=chats.length;shownByGroup[id]=shown.length;remainingByGroup[id]=chats.length-shown.length;
+   return shown;
+  });
+  const summaries=visible.map(({path,...c})=>c);
+  return {...index,partial:true,data:{...index.data,projects,chats:summaries,sidebar:{...saved,expandedProjects:expanded,limit:15,filter:queryFilter}},listing:{ids:visible.map(c=>c.id),limit,expandedProjects:expanded,total:all.length,eligible,remaining:eligible-visible.length,counts,shownByGroup,remainingByGroup},activeId:all.some(c=>c.id===index.data.active)?index.data.active:visible[0]?.id||all[0]?.id||''};
  };
  const getChatFrom=async(index,id)=>{const ref=(index.data.chats||[]).find(c=>c.id===id);if(!ref)throw Object.assign(new Error('对话不存在'),{status:404});const chat=await read(target(ref.path));return {chat,_etag:ref._etag,revision:index.revision};};
- const patch=async changes=>{
+ const patch=async (changes,view={})=>{
   if(!object(changes)||!object(changes.settings||{})||!Array.isArray(changes.chats||[])||!Array.isArray(changes.projects||[])||!Array.isArray(changes.moves||[]))throw new Error('工作空间数据格式无效');
   const index=await loadIndex();index.data.chats=index.data.chats||[];index.data.projects=index.data.projects||[];
   const conflicts=[],writes=new Map(),removals=new Set(),etags={},projectEtags={},remaps={chats:{},profiles:{}};
@@ -114,7 +130,7 @@ export function createWorkspaceStore(filePath){
   validateWorkspace({...settings,chats:[],projects:[]});
   for(const key of ['keys','presets'])if(Object.hasOwn(settings,key)&&Object.hasOwn(settingsBase,key)&&JSON.stringify(index.data[key])!==JSON.stringify(settingsBase[key])&&JSON.stringify(index.data[key])!==JSON.stringify(settings[key]))conflicts.push(key);
   for(const p of changes.projects||[]){const old=index.data.projects.find(v=>v.id===p.id);if((old?._etag??null)!==(p.baseEtag??null))conflicts.push('projects:'+p.id);}
-  if(conflicts.length)return {conflict:true,conflicts,record:page(index)};
+  if(conflicts.length)return {conflict:true,conflicts,record:page(index,view)};
   if(!Array.isArray(changes.profiles||[]))throw new Error('连接配置格式无效');
   index.data.profiles=index.data.profiles||[];index.data.keys={...index.data.keys};
   const profileEtag=p=>etag({...publicProfile(p,index.data.keys),hasKey:undefined,secret:index.data.keys[p.id]??index.data.keys[p.baseUrl]??''});
@@ -171,7 +187,8 @@ export function createWorkspaceStore(filePath){
   index.revision++;index.updatedAt=new Date().toISOString();index.catalogVersion=2;
   for(const path of writes.keys())removals.delete(path);
   const journal={version:1,index,writes:[...writes].map(([path,value])=>({path,value})),removals:[...removals]};await atomicWrite(journalPath,journal);await finish(journal);
-  return {record:withProfileEtags(page(index)),etags,projectEtags,remaps,conflicts};
+  if(Array.isArray(view.keep)&&Object.keys(remaps.chats).length)view={...view,keep:view.keep.map(id=>Object.hasOwn(remaps.chats,id)?remaps.chats[id]:id)};
+  return {record:withProfileEtags(page(index,view)),etags,projectEtags,remaps,conflicts};
  };
  const finishGeneration=(id,messageId,generationId,message)=>enqueue(async()=>{
   const index=await loadIndex();let result;try{result=await getChatFrom(index,id);}catch(error){if(error.status===404)return null;throw error;}
@@ -181,7 +198,7 @@ export function createWorkspaceStore(filePath){
   return patch({chats:[{id,baseEtag:result._etag,chat}]});
  });
  const withProfileEtags=record=>({...record,data:{...record.data,profiles:(record.data.profiles||[]).map(p=>({...p,_etag:etag({...publicProfile(p,record.data.keys),hasKey:undefined,secret:record.data.keys?.[p.id]??record.data.keys?.[p.baseUrl]??''})}))}});
- return {finishGeneration,get:()=>enqueue(load),revision:()=>enqueue(async()=>(await loadIndex()).revision),keyFor:(base,id)=>enqueue(async()=>{const {data}=await loadIndex();const p=matchingProfile(data.profiles||[],base,id);return p?(data.keys?.[p.id]??data.keys?.[p.baseUrl]??''):'';}),getSidebar:options=>enqueue(async()=>withProfileEtags(page(await loadIndex(),options))),getChat:id=>enqueue(async()=>getChatFrom(await loadIndex(),id)),patch:changes=>enqueue(()=>patch(changes)),update:(revision,data)=>enqueue(async()=>{
+ return {finishGeneration,get:()=>enqueue(load),revision:()=>enqueue(async()=>(await loadIndex()).revision),keyFor:(base,id)=>enqueue(async()=>{const {data}=await loadIndex();const p=matchingProfile(data.profiles||[],base,id);return p?(data.keys?.[p.id]??data.keys?.[p.baseUrl]??''):'';}),getSidebar:options=>enqueue(async()=>withProfileEtags(page(await loadIndex(),options))),getChat:id=>enqueue(async()=>getChatFrom(await loadIndex(),id)),patch:(changes,view)=>enqueue(()=>patch(changes,view)),update:(revision,data)=>enqueue(async()=>{
   if(!Number.isSafeInteger(revision)||revision<0)throw new Error('工作空间版本无效');
   const clean=validateWorkspace(data),previous=await load();if(revision!==previous.revision)return {conflict:true,record:previous};
   if(!Object.hasOwn(clean,'keys')&&previous.data.keys)clean.keys=previous.data.keys;
