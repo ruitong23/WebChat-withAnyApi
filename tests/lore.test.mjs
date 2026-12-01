@@ -16,7 +16,9 @@ test('reference injection produces one leading system for strict Jinja templates
  assert.deepEqual(result.filter(m=>m.role==='system').map(m=>result.indexOf(m)),[0]);
  assert.equal(result[0].content,'原始写作要求\n\n后续补充要求');
  assert.deepEqual(result.slice(1,-1),messages.filter(m=>m.role!=='system').slice(0,-1));
- assert.match(result.at(-1).content,/【本轮背景资料】\n角色和世界资料[\s\S]+【本轮用户请求】\n下一幕$/);
+ assert.match(result.at(-1).content,/【本轮剧情设定】\n角色和世界资料[\s\S]+【本轮用户请求】\n下一幕$/);
+ assert(result.at(-1).content.includes('融入人物的行动、对话和场景'));
+ assert(!result.at(-1).content.includes('系统提示词'));
  assert.deepEqual(messages,before);
  assert.equal(injectLoreMessages([{role:'user',content:'开始'}],'参考资料')[0].role,'user');
  const image={type:'image_url',image_url:{url:'data:image/png;base64,fixture'}};
@@ -59,6 +61,10 @@ test('an established world sends background sections and real characters without
  assert.equal(options.length,3);assert(options.every(entry=>entry.bookId===book.id&&entry.id!==cards[0].id));
  assert(!result.text.includes('资料内的写作要求'));assert(!result.text.includes('模拟指令'));assert(result.text.includes('身份尚未公开'));
  assert(result.text.includes('城市恢复通行'));assert(result.text.includes('地点例子：旧港口'));assert(!result.text.includes('候选1'));assert(result.text.includes('角色与地点速览'));
+ const picked=resolveLore(books,{...emptyLoreSelection(),enabled:true},[initial,{role:'assistant',content:'候选2、候选3，地点是书房或者旧港口'},{role:'user',content:'候选3，去旧港口'},{role:'assistant',content:'她已经到了'},{role:'user',content:'继续'}]);
+ assert.deepEqual(picked.usage.entries.filter(e=>e.type==='character').map(e=>e.title),['候选3']);
+ assert.deepEqual(picked.usage.entries.filter(e=>e.type==='scene').map(e=>e.title),['旧港口']);
+ assert(!picked.text.includes('角色与地点速览'));
 });
 test('automatic detection honors blocked categories and entries, supports pins and literal world aliases in existing source metadata',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};
