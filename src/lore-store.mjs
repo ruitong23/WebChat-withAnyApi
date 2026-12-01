@@ -257,7 +257,7 @@ function worldIndex(book,remainingCards,scenes,budget){
  if(!remainingCards.length&&!scenes.length)return null;
  const lines=[];
  const title='角色与地点速览';
- const header=`\n[${book.name} / ${title}]\n这里列出资料库收录的可选人物和地点。是否出场以本轮要求和剧情为准。`;
+ const header=`\n[${book.name} / ${title}]`;
  let tokens=estimateLoreTokens(header);
  const append=line=>{
   const cost=estimateLoreTokens('\n'+line);

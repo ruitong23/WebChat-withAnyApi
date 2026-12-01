@@ -60,6 +60,8 @@ test('an established world sends background sections and real characters without
  const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]},[initial,...continuations]);
  const options=result.usage.entries.filter(entry=>entry.reason==='资料库角色候选');
  assert.equal(options.length,3);assert(options.every(entry=>entry.bookId===book.id&&entry.id!==cards[0].id));
+ const index=result.usage.entries.find(entry=>entry.title==='角色与地点速览');
+ assert(index.excerpt.trim().split('\n').slice(1).every(line=>/^(人物|地点例子)：/.test(line)));
  assert(!result.text.includes('资料内的写作要求'));assert(!result.text.includes('模拟指令'));assert(result.text.includes('身份尚未公开'));
  assert(result.text.includes('城市恢复通行'));assert(result.text.includes('地点例子：旧港口'));assert(!result.text.includes('候选1'));assert(result.text.includes('角色与地点速览'));
  const picked=resolveLore(books,{...emptyLoreSelection(),enabled:true},[initial,{role:'assistant',content:'候选2、候选3，地点是书房或者旧港口'},{role:'user',content:'候选3，去旧港口'},{role:'assistant',content:'她已经到了'},{role:'user',content:'继续'}]);
