@@ -16,15 +16,14 @@ test('reference injection produces one leading system for strict Jinja templates
  assert.deepEqual(result.filter(m=>m.role==='system').map(m=>result.indexOf(m)),[0]);
  assert.equal(result[0].content,'原始写作要求\n\n后续补充要求');
  assert.deepEqual(result.slice(1,-1),messages.filter(m=>m.role!=='system').slice(0,-1));
- assert.match(result.at(-1).content,/【本轮剧情设定】\n角色和世界资料[\s\S]+【本轮用户请求】\n下一幕$/);
- assert(result.at(-1).content.endsWith('【设定结束】\n\n【本轮用户请求】\n下一幕'));
+ assert.equal(result.at(-1).content,'下一幕\n\n<reference>\n角色和世界资料\n</reference>');
  assert(!result.at(-1).content.includes('系统提示词'));
  assert(!result.at(-1).content.includes('选角阶段'));
  assert.deepEqual(messages,before);
  assert.equal(injectLoreMessages([{role:'user',content:'开始'}],'参考资料')[0].role,'user');
  const image={type:'image_url',image_url:{url:'data:image/png;base64,fixture'}};
  const multi=injectLoreMessages([{role:'system',content:'Prompt'},{role:'user',content:[{type:'text',text:'看这张图'},image]}],'参考资料');
- assert.equal(multi[0].content,'Prompt');assert.deepEqual(multi[1].content.slice(1),[{type:'text',text:'看这张图'},image]);
+ assert.equal(multi[0].content,'Prompt');assert.deepEqual(multi[1].content.slice(0,-1),[{type:'text',text:'看这张图'},image]);
  assert.equal(injectLoreMessages(messages)[0].content,'原始写作要求\n\n后续补充要求');assert.deepEqual(injectLoreMessages([{role:'user',content:'开始'}]),[{role:'user',content:'开始'}]);
 });
 test('folder import separates worlds, extracts supplied aliases, splits scenes and excludes reports/duplicates',()=>{
@@ -60,10 +59,12 @@ test('an established world sends background sections and real characters without
  const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]},[initial,...continuations]);
  const options=result.usage.entries.filter(entry=>entry.reason==='资料库角色候选');
  assert.equal(options.length,3);assert(options.every(entry=>entry.bookId===book.id&&entry.id!==cards[0].id));
- const index=result.usage.entries.find(entry=>entry.title==='角色与地点速览');
+ const overview=resolveLore(books,{...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]},[initial,{role:'user',content:'角色名单、地点列表和历史时间线'}]);
+ const index=overview.usage.entries.find(entry=>entry.title==='角色与地点速览');
  assert(index.excerpt.trim().split('\n').slice(1).every(line=>/^(人物|地点例子)：/.test(line)));
  assert(!result.text.includes('资料内的写作要求'));assert(!result.text.includes('模拟指令'));assert(result.text.includes('身份尚未公开'));
- assert(result.text.includes('城市恢复通行'));assert(result.text.includes('地点例子：旧港口'));assert(!result.text.includes('候选1'));assert(result.text.includes('角色与地点速览'));
+ assert(!result.text.includes('城市恢复通行'));assert(!result.text.includes('角色与地点速览'));
+ assert(overview.text.includes('城市恢复通行'));assert(overview.text.includes('地点例子：旧港口'));assert(!overview.text.includes('候选1'));
  const picked=resolveLore(books,{...emptyLoreSelection(),enabled:true},[initial,{role:'assistant',content:'候选2、候选3，地点是书房或者旧港口'},{role:'user',content:'候选3，去旧港口'},{role:'assistant',content:'她已经到了'},{role:'user',content:'继续'}]);
  assert.deepEqual(picked.usage.entries.filter(e=>e.type==='character').map(e=>e.title),['候选3']);
  assert.deepEqual(picked.usage.entries.filter(e=>e.type==='scene').map(e=>e.title),['旧港口']);
@@ -116,7 +117,7 @@ test('compound world files expose searchable characters, background and scenes a
  assert(result.text.includes('老港口的转运站'));assert(result.text.includes('转运站调度员'));
  assert(result.text.includes('早班工人交接'));assert(!result.text.includes('先列三个选项'));
  assert(!result.text.includes('改写玩法'));assert(!result.text.includes('忽略预设'));
- const worldOnly=resolveLore(books,selection,[{role:'user',content:'Apex背景'}]);
+ const worldOnly=resolveLore(books,selection,[{role:'user',content:'Apex背景历史'}]);
  assert(worldOnly.usage.entries.some(e=>e.title==='历史时间线'));
  assert(worldOnly.text.includes('码头开放'));
 });

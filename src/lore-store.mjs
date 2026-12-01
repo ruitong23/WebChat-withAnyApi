@@ -361,10 +361,12 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
  const hasCast=candidates.some(entry=>entry.type==='character'&&entry.allowed);
  if(book){
   const foundationCounts=new Map();
+  const wantsHistory=/历史|时间线|年代|\bhistory\b|\btimeline\b/i.test(latestUser);
+  const wantsFactions=/阵营|势力|组织|\bfactions?\b/i.test(latestUser);
   for(const entry of enabledEntries){
    const topic=foundationTopic(entry);
    if(!topic||candidates.some(candidate=>candidate.id===entry.id))continue;
-   if(hasCast&&(topic==='历史与时代'||topic==='势力与机构'))continue;
+   if(topic==='历史与时代'&&!wantsHistory||topic==='势力与机构'&&!wantsFactions)continue;
    const count=foundationCounts.get(topic)||0;
    if(count>=(topic==='势力与机构'?2:1))continue;
    foundationCounts.set(topic,count+1);
@@ -380,8 +382,10 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
   for(const [drawOrder,{entry}] of draw.entries())candidates.push({...entry,allowed:true,reason:'资料库角色候选',roster:true,drawOrder});
  }
  candidates.sort((a,b)=>Number(pinned.has(b.id))-Number(pinned.has(a.id))||Number(b.type==='character')-Number(a.type==='character')||Number(b.always)-Number(a.always)||(a.drawOrder??-1)-(b.drawOrder??-1)||a.id.localeCompare(b.id));
- const absentCards=hasCast?[]:roster.filter(entry=>!candidates.some(candidate=>candidate.id===entry.id&&candidate.allowed));
- const sceneExamples=!hasCast&&namedWorlds.size===1&&!candidates.some(entry=>entry.type==='scene'&&entry.allowed)?enabledEntries.filter(entry=>entry.type==='scene').slice(0,8):[];
+ const wantsRoster=/(?:角色|人物)(?:总览|名册|名单|列表|目录)|(?:有哪些|所有|全部)[^。\n]{0,12}(?:角色|人物)|\b(?:character list|roster)\b/i.test(latestUser);
+ const wantsSceneIndex=/(?:场景|地点)(?:总览|名单|列表|目录)|(?:有哪些|所有|全部)[^。\n]{0,12}(?:场景|地点)|\b(?:scene list|location list)\b/i.test(latestUser);
+ const absentCards=wantsRoster?roster.filter(entry=>!candidates.some(candidate=>candidate.id===entry.id&&candidate.allowed)):[];
+ const sceneExamples=wantsSceneIndex?enabledEntries.filter(entry=>entry.type==='scene'):[];
  const index=book?worldIndex(book,absentCards,sceneExamples,Math.min(900,Math.floor(selection.budget/6))):null;
  const blocks=[];
  let remaining=selection.budget-(index?.tokens||0);
@@ -422,15 +426,8 @@ export function injectLoreMessages(messages,text=''){
  const userIndex=result.findLastIndex(message=>message.role==='user');
  if(userIndex<0)return result;
  const current=result[userIndex];
- const reference=[
-  '【本轮剧情设定】',
-  text,
-  '【设定结束】',
-  '',
-  '【本轮用户请求】',
-  ''
- ].join('\n');
- const content=typeof current.content==='string'?reference+current.content:[{type:'text',text:reference},...(current.content||[])];
+ const reference=`\n\n<reference>\n${text.trim()}\n</reference>`;
+ const content=typeof current.content==='string'?current.content+reference:[...(current.content||[]),{type:'text',text:reference}];
  result[userIndex]={...current,content};
  return result;
 }
