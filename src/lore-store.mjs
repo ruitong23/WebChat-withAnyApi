@@ -282,9 +282,12 @@ function worldIndex(book,remainingCards,scenes,budget){
  return {id:hash(book.id+':world-index').slice(0,24),bookId:book.id,bookName:book.name,title,type:remainingCards.length?'character':'scene',reason:'从资料库生成',tokens:estimateLoreTokens(excerpt),excerpt,partial:lines.length<remainingCards.length+scenes.length};
 }
 
-function randomCastRequest(text){
- if(!/随机[^。！？\n]{0,32}(?:挑|选|抽|角色|人物|候选|[个名位])|重抽|再抽|换[一这]批|\b(?:random(?:ly)?[^.!?\n]{0,35}(?:pick|choose|character)|reroll)\b/iu.test(text))return null;
- const count=text.match(/(?:随机|重抽|再抽|给我|挑|选|抽)[^。！？\n\d一二两三四五六七八九十]{0,16}(\d+|[一二两三四五六七八九十]{1,3})\s*(?:个|名|位|characters?)/iu)?.[1];
+function castRequest(text){
+ const random=/随机[^。！？\n]{0,32}(?:挑|选|抽|角色|人物|候选|[个名位])|重抽|再抽|换[一这]批|\b(?:random(?:ly)?[^.!?\n]{0,35}(?:pick|choose|character)|reroll)\b/iu.test(text);
+ const options=/(?:给我|推荐|列出|提供|想要)[^。！？\n]{0,28}(?:候选|(?:角色|人物)[^。！？\n]{0,12}选项|(?:几|[一二两三四五六七八九十\d]+)\s*(?:个|位|名)[^。！？\n]{0,12}(?:角色|人物))|(?:可选|候选)(?:角色|人物)|\b(?:character options|candidate characters)\b/iu.test(text)||
+  /扮演|角色|人物/.test(text)&&/(?:给我|提供)[^。！？\n]{0,20}选项/.test(text);
+ if(!random&&!options)return null;
+ const count=text.match(/(?:随机|重抽|再抽|给我|推荐|列出|提供|挑|选|抽)[^。！？\n\d一二两三四五六七八九十]{0,16}(\d+|[一二两三四五六七八九十]{1,3})\s*(?:个|名|位|characters?)/iu)?.[1];
  const numerals={一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
  if(!count)return 3;
  if(/^\d+$/.test(count))return Math.max(1,Number(count));
@@ -292,23 +295,19 @@ function randomCastRequest(text){
  const [tens,units]=count.split('十');return (numerals[tens]||1)*10+(numerals[units]||0);
 }
 
-function isCharacterChoice(text,characters){
- const normalized=normalizeText(text).trim();
- if(/^(?:我(?:想|要)?\s*)?(?:选(?:择)?|扮演|用)\s*/u.test(normalized))return characters.some(entry=>matchAlias(normalized,entry));
- const name=normalized.replace(/[。！!，,\s]+$/u,'');
- return characters.some(entry=>normalizeText(matchAlias(name,entry)||'')===name)&&Boolean(name);
-}
-
 export function resolveLore(books,selection,messages=[],worldMessages=messages){
  const drawId=typeof selection?.drawId==='string'&&/^[\w-]{1,100}$/.test(selection.drawId)?selection.drawId:randomUUID();
  selection=validateLoreSelection(selection);const usage={enabled:selection.enabled,scope:selection.scope,books:[],entries:[],skipped:[],tokens:0,budget:selection.budget};
  if(!selection.enabled)return {usage,text:'',candidates:[]};
  const chosen=new Set(selection.books),excluded=new Set(selection.excluded),pinned=new Set(selection.pinned);
- const recentTurns=messages.filter(m=>m.role==='user'||m.role==='assistant').slice(-6);
- const recentUserTexts=recentTurns.filter(message=>message.role==='user').map(message=>normalizeText(messageText(message))).reverse();
- const latestUser=recentUserTexts[0]||'';
- const requestedDraw=selection.types.character?randomCastRequest(latestUser):null;
- const recent=normalizeText(recentTurns.map(messageText).join('\n'));
+ const latestUser=normalizeText(messageText(messages.findLast(message=>message.role==='user')));
+ const requestedDraw=selection.types.character?castRequest(latestUser):null;
+ const wantsWorld=/世界观|世界设定|世界背景|\b(?:world overview|world setting)\b/i.test(latestUser);
+ const asksBackground=/背景|\b(?:setting|background)\b/i.test(latestUser);
+ const wantsHistory=/历史时间线|世界历史|背景历史|\b(?:world history|timeline)\b/i.test(latestUser);
+ const wantsFactions=/阵营|势力|组织|\bfactions?\b/i.test(latestUser);
+ const wantsDaily=/日常生活|社会常识|\b(?:daily life|society)\b/i.test(latestUser);
+ const wantsCurrent=/当前局势|现状|\b(?:current situation|current state)\b/i.test(latestUser);
  const candidates=[];
  let searchable=books.filter(book=>selection.scope==='auto'||chosen.has(book.id));
  const namedWorlds=new Map();
@@ -325,59 +324,51 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
   }
   if(namedWorlds.size)searchable=searchable.filter(book=>namedWorlds.has(book.id));
  }
- const scans=searchable.map(book=>({book,hits:new Map(book.entries.map(entry=>[entry.id,matchAlias(recent,entry)]))}));
+ const scans=searchable.map(book=>{
+  const worldHit=namedWorlds.get(book.id)||matchAlias(latestUser,{aliases:libraryAliases(book)});
+  const hits=new Map(book.entries.map(entry=>{
+   const hit=matchAlias(latestUser,entry);
+   // A franchise name alone does not request a faction with the same name.
+   const isWorldName=entry.type==='background'&&worldHit&&hit&&normalizeText(hit)===normalizeText(worldHit);
+   return [entry.id,isWorldName&&!wantsFactions?undefined:hit];
+  }));
+  return {book,worldHit,hits};
+ });
  // Generic background labels shared by worlds cannot by themselves select every library.
  const backgroundMatches=new Map();for(const {book,hits} of scans)for(const entry of book.entries){const hit=hits.get(entry.id);if(entry.type==='background'&&!entry.always&&hit&&hit.length>=2&&!['世界','背景','场景','角色','人物','设定','日常','历史'].includes(hit)&&!excluded.has(entry.id)&&selection.types.background){const key=hit.normalize('NFKC').toLowerCase();if(!backgroundMatches.has(key))backgroundMatches.set(key,new Set());backgroundMatches.get(key).add(book.id);}}
- for(const {book,hits} of scans){
-  const worldHit=selection.scope==='auto'&&(namedWorlds.get(book.id)||matchAlias(recent,{aliases:libraryAliases(book)}));
+ for(const {book,worldHit,hits} of scans){
   const signal=book.entries.find(entry=>!excluded.has(entry.id)&&selection.types[entry.type]&&(pinned.has(entry.id)||hits.get(entry.id)&&(entry.type!=='background'||!entry.always&&backgroundMatches.get(hits.get(entry.id).normalize('NFKC').toLowerCase())?.size===1)));
   if(selection.scope==='auto'&&!worldHit&&!signal)continue;
   usage.books.push({id:book.id,name:book.name,reason:selection.scope==='manual'?'手动限定':worldHit?'命中世界名：'+worldHit:selection.pinned.includes(signal.id)?'固定资料：'+signal.title:'命中资料：'+signal.title});
-  const characters=book.entries.filter(entry=>entry.type==='character');
-  const chosenAt=recentTurns.findLastIndex(turn=>turn.role==='user'&&isCharacterChoice(messageText(turn),characters));
-  const scopedText=requestedDraw?latestUser:chosenAt>=0?normalizeText(recentTurns.slice(chosenAt).map(messageText).join('\n')):null;
-  const latestMatches=new Map();
-  for(const type of ['character','scene']){
-   if(!selection.types[type])continue;
-   const entries=book.entries.filter(entry=>entry.type===type&&!excluded.has(entry.id));
-   for(const text of requestedDraw?[latestUser]:recentUserTexts){
-    const matches=new Map();
-    for(const entry of entries){
-     const hit=matchAlias(text,entry);
-     if(hit)matches.set(entry.id,hit);
-    }
-    if(matches.size){latestMatches.set(type,matches);break;}
-   }
-  }
+  const specificTarget=book.entries.some(entry=>!entry.always&&hits.get(entry.id));
+  const wantsOverview=wantsWorld||(asksBackground&&!specificTarget);
   for(const entry of book.entries){
-   const hit=requestedDraw&&entry.type==='character'?undefined:latestMatches.has(entry.type)?latestMatches.get(entry.type).get(entry.id):scopedText!==null?matchAlias(scopedText,entry):hits.get(entry.id);
-   if(!entry.always&&!hit&&!pinned.has(entry.id))continue;
-   const reason=pinned.has(entry.id)?'手动固定':entry.always?'世界基础背景':'命中称呼：'+hit;
-   candidates.push({...entry,reason,allowed:!excluded.has(entry.id)&&selection.types[entry.type]});
+   const hit=hits.get(entry.id);
+   const overview=wantsOverview&&entry.type==='background'&&entry.title==='世界入口';
+   if(!overview&&!hit&&!pinned.has(entry.id))continue;
+   const reason=pinned.has(entry.id)?'手动固定':hit?'命中称呼：'+hit:'世界背景节选';
+   candidates.push({...entry,overview,reason,allowed:!excluded.has(entry.id)&&selection.types[entry.type]});
   }
  }
  const book=usage.books.length===1?scans.find(scan=>scan.book.id===usage.books[0].id).book:null;
  const enabledEntries=book?.entries.filter(entry=>selection.types[entry.type]&&!excluded.has(entry.id))||[];
- const hasCast=candidates.some(entry=>entry.type==='character'&&entry.allowed);
  if(book){
   const foundationCounts=new Map();
-  const wantsHistory=/历史|时间线|年代|\bhistory\b|\btimeline\b/i.test(latestUser);
-  const wantsFactions=/阵营|势力|组织|\bfactions?\b/i.test(latestUser);
+  const requestedTopics={'历史与时代':wantsHistory,'势力与机构':wantsFactions,'日常与社会':wantsDaily,'当前局势':wantsCurrent};
   for(const entry of enabledEntries){
    const topic=foundationTopic(entry);
-   if(!topic||candidates.some(candidate=>candidate.id===entry.id))continue;
-   if(topic==='历史与时代'&&!wantsHistory||topic==='势力与机构'&&!wantsFactions)continue;
+   if(!requestedTopics[topic]||candidates.some(candidate=>candidate.id===entry.id))continue;
    const count=foundationCounts.get(topic)||0;
    if(count>=(topic==='势力与机构'?2:1))continue;
    foundationCounts.set(topic,count+1);
-   candidates.push({...entry,foundation:topic,allowed:true,reason:'世界概况 · '+topic});
+   candidates.push({...entry,allowed:true,reason:'命中主题：'+topic});
   }
  }
  const roster=enabledEntries.filter(entry=>entry.type==='character');
- const eligible=roster.filter(entry=>!pinned.has(entry.id));
- if(eligible.length&&(!hasCast||requestedDraw)){
+ if(requestedDraw){
+  const eligible=roster.filter(entry=>!candidates.some(candidate=>candidate.id===entry.id));
   const maximumByBudget=Math.max(1,Math.floor(selection.budget*.35/160));
-  const drawCount=Math.min(requestedDraw||3,eligible.length,maximumByBudget);
+  const drawCount=Math.min(requestedDraw,eligible.length,maximumByBudget);
   const draw=eligible.map(entry=>({entry,rank:hash(`${drawId}:${entry.id}`)})).sort((a,b)=>a.rank.localeCompare(b.rank)).slice(0,drawCount);
   for(const [drawOrder,{entry}] of draw.entries())candidates.push({...entry,allowed:true,reason:'资料库角色候选',roster:true,drawOrder});
  }
@@ -391,13 +382,12 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
  let remaining=selection.budget-(index?.tokens||0);
  const numberDrawn=candidates.filter(entry=>entry.roster).length;
  const rosterLimit=Math.floor(selection.budget*.35/Math.max(3,numberDrawn));
- const foundationCount=candidates.filter(entry=>entry.allowed&&(entry.foundation||entry.always)&&!/模拟原则/.test(entry.source)).length;
- const foundationLimit=foundationCount>1?Math.min(650,Math.floor(selection.budget*.48/foundationCount)):1800;
  for(const entry of candidates){
   const meta={id:entry.id,bookId:entry.bookId,bookName:entry.bookName,title:entry.title,type:entry.type,source:entry.source,revision:entry.revision,reason:entry.reason};
   if(!entry.allowed){usage.skipped.push({...meta,reason:'已关闭读取'});continue;}
   if(remaining<160){usage.skipped.push({...meta,reason:'资料预算不足'});continue;}
-  const head='\n['+entry.bookName+' / '+entry.title+(entry.roster?' · 本轮候选':'')+']\n',cap=Math.min(remaining,entry.roster?Math.min(950,rosterLimit):entry.foundation||entry.always?Math.min(1800,Math.max(160,foundationLimit)):entry.type==='character'?3200:entry.type==='scene'?2200:1800);
+  const head='\n['+entry.bookName+' / '+entry.title+']\n';
+  const cap=Math.min(remaining,entry.roster?Math.min(320,rosterLimit):entry.overview?420:entry.type==='character'?3200:entry.type==='scene'?2200:1800);
   const reference=referenceContent(entry);
   if(!reference){usage.skipped.push({...meta,reason:'仅含模拟指令'});continue;}
   const full=head+reference;

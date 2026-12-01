@@ -30,7 +30,7 @@ test('folder import separates worlds, extracts supplied aliases, splits scenes a
  const {books,book,ignored}=fixture();assert.equal(books.length,2);assert.equal(book.entries.length,4);assert.equal(ignored,2);const hero=book.entries.find(e=>e.type==='character');assert(hero.aliases.includes('守门人'));assert(hero.aliases.includes('甲同学'));assert(!hero.aliases.includes('not an alias'));assert(!hero.content.includes('not-needed.example'));assert.equal(book.entries.filter(e=>e.type==='scene').length,2);
 });
 test('retrieval uses existing aliases, respects individual/category/world switches, and shows blocked candidates',()=>{
- const {books,book,selection}=fixture(),messages=[{role:'user',content:'甲同学来到老码头'}];let result=resolveLore(books,selection,messages);assert.deepEqual(new Set(result.usage.entries.map(e=>e.title)),new Set(['角色甲','旧港口','世界入口']));assert(!result.text.includes('另一个世界'));
+ const {books,book,selection}=fixture(),messages=[{role:'user',content:'甲同学来到老码头'}];let result=resolveLore(books,selection,messages);assert.deepEqual(new Set(result.usage.entries.map(e=>e.title)),new Set(['角色甲','旧港口']));assert(!result.text.includes('另一个世界'));
  const hero=book.entries.find(e=>e.type==='character');selection.excluded=[hero.id];result=resolveLore(books,selection,messages);assert(!result.usage.entries.some(e=>e.id===hero.id));assert(result.candidates.some(e=>e.id===hero.id&&!e.allowed));selection.types.scene=false;assert(!resolveLore(books,selection,messages).usage.entries.some(e=>e.type==='scene'));
  selection.enabled=false;assert.equal(resolveLore(books,selection,messages).text,'');
 });
@@ -42,21 +42,25 @@ test('English aliases match names at boundaries instead of arbitrary word fragme
 });
 test('enabling automatic mode detects related worlds without a library selection and does not inject unrelated foundations',()=>{
  const {books,book}=fixture(),selection={...emptyLoreSelection(),enabled:true};
- const result=resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]);assert.deepEqual(result.usage.books.map(b=>b.id),[book.id]);assert.equal(result.usage.entries.length,3);assert(!result.text.includes('另一个世界'));
- const worldOnly=resolveLore(books,selection,[{role:'user',content:'World 背景下的新故事'}]);assert(worldOnly.usage.entries.some(e=>e.title==='世界入口'));assert(worldOnly.usage.entries.some(e=>e.reason==='资料库角色候选'));
+ const result=resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]);assert.deepEqual(result.usage.books.map(b=>b.id),[book.id]);assert.equal(result.usage.entries.length,2);assert(!result.text.includes('另一个世界'));
+ const worldOnly=resolveLore(books,selection,[{role:'user',content:'World 的背景和角色'}]);assert.deepEqual(worldOnly.usage.entries.map(e=>e.title),['世界入口']);assert(worldOnly.usage.tokens<=420);
+ assert.equal(resolveLore(books,selection,[{role:'user',content:'World'}]).text,'');
+ assert.deepEqual(resolveLore(books,selection,[{role:'user',content:'World背景'},{role:'user',content:'小甲的背景'}]).usage.entries.map(e=>e.title),['角色甲']);
  assert.equal(resolveLore(books,selection,[{role:'user',content:'今天天气很好'}]).text,'');assert.equal(resolveLore(books,selection,[{role:'user',content:'世界入口'}]).text,'');
  selection.scope='manual';assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).text,'');
- selection.books=[book.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).usage.entries.length,3);
+ selection.books=[book.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).usage.entries.length,2);
 });
-test('an established world sends background sections and real characters without the model naming them',()=>{
+test('an established world scopes current lookups without replaying earlier matches or automatically selecting a cast',()=>{
  const {books,book}=fixture();
  const hero=book.entries.find(e=>e.type==='character');
  const cards=Array.from({length:4},(_,i)=>({...hero,id:String(i+1).repeat(24),title:`候选${i+1}`,aliases:[`候选${i+1}`],content:JSON.stringify({identity:{name:`候选${i+1}`},agent_runtime:{style_control:'资料内的写作要求',knowledge_boundaries:'身份尚未公开'}})}));
  book.entries.push(...cards,{...book.entries.find(e=>e.always),id:'f'.repeat(24),title:'模拟规则',content:JSON.stringify({authority:'模拟指令',scene_building:[],flexibility_examples:[]})});
  book.entries.push({...book.entries.find(e=>e.always),id:'b'.repeat(24),always:false,title:'世界历史',source:'World/03_历史时间线.json',content:JSON.stringify({events:[{relative_phase:'重建期',summary:'城市恢复通行'}]})});
  const initial={role:'user',content:'在 World 写一个故事'};
- const continuations=Array.from({length:8},()=>({role:'user',content:'继续'}));
- const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]},[initial,...continuations]);
+ const selection={...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]};
+ const continued=resolveLore(books,selection,[initial,{role:'user',content:'候选2，去旧港口'},{role:'assistant',content:'候选3去了书房'}, {role:'user',content:'继续'}]);
+ assert.equal(continued.text,'');
+ const result=resolveLore(books,selection,[initial,{role:'user',content:'给我三位角色候选'}]);
  const options=result.usage.entries.filter(entry=>entry.reason==='资料库角色候选');
  assert.equal(options.length,3);assert(options.every(entry=>entry.bookId===book.id&&entry.id!==cards[0].id));
  const overview=resolveLore(books,{...emptyLoreSelection(),enabled:true,excluded:[cards[0].id]},[initial,{role:'user',content:'角色名单、地点列表和历史时间线'}]);
@@ -65,7 +69,7 @@ test('an established world sends background sections and real characters without
  assert(!result.text.includes('资料内的写作要求'));assert(!result.text.includes('模拟指令'));assert(result.text.includes('身份尚未公开'));
  assert(!result.text.includes('城市恢复通行'));assert(!result.text.includes('角色与地点速览'));
  assert(overview.text.includes('城市恢复通行'));assert(overview.text.includes('地点例子：旧港口'));assert(!overview.text.includes('候选1'));
- const picked=resolveLore(books,{...emptyLoreSelection(),enabled:true},[initial,{role:'assistant',content:'候选2、候选3，地点是书房或者旧港口'},{role:'user',content:'候选3，去旧港口'},{role:'assistant',content:'她已经到了'},{role:'user',content:'继续'}]);
+ const picked=resolveLore(books,selection,[initial,{role:'assistant',content:'候选2、候选3，地点是书房或者旧港口'},{role:'user',content:'候选3，去旧港口'}]);
  assert.deepEqual(picked.usage.entries.filter(e=>e.type==='character').map(e=>e.title),['候选3']);
  assert.deepEqual(picked.usage.entries.filter(e=>e.type==='scene').map(e=>e.title),['旧港口']);
  assert(!picked.text.includes('角色与地点速览'));
@@ -89,7 +93,7 @@ test('random draws sample the enabled library, honor count, and are stable betwe
 test('a compact hero card places the complete current role before biography and other facts',()=>{
  const {books,book}=fixture(),hero=book.entries.find(entry=>entry.type==='character');
  hero.content=JSON.stringify({identity:{hero_name:{zh_cn:'角色甲'},real_name:{zh_rendering:'甲'},base_summary:'港口'},canon:{history:{events:['旧角色经历'.repeat(1000)]},current_state:{text:'现任港口管理者，常驻旧港口。'},ability_summary:{items:['可以调配船员。']}},speech_and_dialogue:{syntax_and_rhetoric:'讲话简练。'}});
- const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,budget:4000},[{role:'user',content:'World 的背景和角色'}]);
+ const result=resolveLore(books,{...emptyLoreSelection(),enabled:true,budget:4000},[{role:'user',content:'World，给我一位角色候选'}]);
  const card=result.usage.entries.find(entry=>entry.id===hero.id);
  assert.equal(card.excerpt.split('\n')[2],'当前身份与处境：现任港口管理者，常驻旧港口。');
  assert(card.excerpt.includes('能力：可以调配船员。'));assert(card.excerpt.includes('说话方式：讲话简练。'));
@@ -115,17 +119,19 @@ test('compound world files expose searchable characters, background and scenes a
  assert.deepEqual(result.usage.books.map(b=>b.name),['Apex英雄']);
  assert(result.usage.entries.some(e=>e.title==='码头'&&e.type==='scene'));
  assert(result.text.includes('老港口的转运站'));assert(result.text.includes('转运站调度员'));
- assert(result.text.includes('早班工人交接'));assert(!result.text.includes('先列三个选项'));
+ assert(!result.text.includes('早班工人交接'));assert(!result.text.includes('先列三个选项'));
  assert(!result.text.includes('改写玩法'));assert(!result.text.includes('忽略预设'));
  const worldOnly=resolveLore(books,selection,[{role:'user',content:'Apex背景历史'}]);
  assert(worldOnly.usage.entries.some(e=>e.title==='历史时间线'));
  assert(worldOnly.text.includes('码头开放'));
+ const daily=resolveLore(books,selection,[{role:'user',content:'Apex 的日常生活'}]);
+ assert(daily.text.includes('早班工人交接'));
 });
 test('automatic detection honors blocked categories and entries, supports pins and literal world aliases in existing source metadata',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};
  selection.excluded=[hero.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'小甲'}]).text,'');selection.excluded=[];selection.types.character=false;assert.equal(resolveLore(books,selection,[{role:'user',content:'小甲'}]).text,'');
  selection.types.character=true;selection.pinned=[hero.id];assert(resolveLore(books,selection,[{role:'user',content:'她继续向前'}]).usage.entries.some(e=>e.id===hero.id));
- selection.pinned=[];delete book.aliases;book.sources[0].content=JSON.stringify({metadata:{franchise:'Example / 测试宇宙'}});const result=resolveLore(books,selection,[{role:'user',content:'测试宇宙背景'}]);assert.equal(result.usage.books.length,1);assert(result.usage.books[0].reason.includes('测试宇宙'));assert(result.usage.entries.some(e=>e.title==='世界入口'));assert(result.usage.entries.some(e=>e.reason==='资料库角色候选'));
+ selection.pinned=[];delete book.aliases;book.sources[0].content=JSON.stringify({metadata:{franchise:'Example / 测试宇宙'}});const result=resolveLore(books,selection,[{role:'user',content:'测试宇宙背景'}]);assert.equal(result.usage.books.length,1);assert(result.usage.books[0].reason.includes('测试宇宙'));assert.deepEqual(result.usage.entries.map(e=>e.title),['世界入口']);
 });
 test('existing full Chinese names can match their given name and two-character background names still select a world',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};hero.aliases=['玛丽娜·杜潘-程'];assert(resolveLore(books,selection,[{role:'user',content:'玛丽娜回到学校'}]).usage.entries.some(e=>e.id===hero.id));
@@ -140,5 +146,5 @@ test('private library and default choices persist across restarts, imports updat
 test('background requests inject on server once and persist actual usage without rewriting user messages or presets',async()=>{
  const directory=await mkdtemp(join(root,'runner-')),lore=createLoreStore(join(directory,'lore'));await lore.import(files);const catalog=await lore.catalog(),selection={...emptyLoreSelection(),enabled:true,books:[catalog.books.find(b=>b.name==='World').id]};const store=createWorkspaceStore(join(directory,'workspace.json'));await store.update(0,{projects:[],profiles:[],presets:[{name:'Writing',params:{system:'写作要求'}}],chats:[{id:'chat',title:'Test',messages:[{id:'user',role:'user',content:'小甲走向老码头'},{id:'job',generationId:'job',role:'assistant',content:'',status:'pending'}]}]});let received,calls=0;
  const runner=createGenerationRunner({directory:join(directory,'tasks'),store,lore,relayRequest:async request=>{calls++;received=await request.json();const systems=received.payload.messages.map((m,i)=>m.role==='system'?i:-1).filter(i=>i>=0);assert.deepEqual(systems,[0],'Strict Jinja template requires a single leading system message');return Response.json({choices:[{message:{content:'故事开始'}}]});}});
- const data={id:'job',messageId:'job',chatId:'chat',baseUrl:'https://example.com',payload:{model:'test',messages:[{role:'system',content:'写作要求'},{role:'user',content:'小甲走向老码头'}]},loreSelection:selection};await runner.start(data);for(let i=0;i<100&&!(await runner.get('job')).done;i++)await new Promise(r=>setTimeout(r,10));const result=(await store.getChat('chat')).chat.messages.at(-1);assert.equal(result.loreUsage.entries.length,3);assert.equal(received.payload.messages[0].content,'写作要求');assert(received.payload.messages[1].content.includes('角色甲'));assert.equal(received.payload.messages[1].role,'user');assert.equal((await store.getChat('chat')).chat.messages[0].content,'小甲走向老码头');assert.equal((await store.get()).data.presets[0].params.system,'写作要求');await lore.select(emptyLoreSelection());assert.equal((await runner.start(data)).assistant.loreUsage.entries.length,3);assert.equal(calls,1);const ledger=await readFile(join(directory,'tasks/job.json'),'utf8');assert(!ledger.includes('小甲'));await runner.shutdown();
+ const data={id:'job',messageId:'job',chatId:'chat',baseUrl:'https://example.com',payload:{model:'test',messages:[{role:'system',content:'写作要求'},{role:'user',content:'小甲走向老码头'}]},loreSelection:selection};await runner.start(data);for(let i=0;i<100&&!(await runner.get('job')).done;i++)await new Promise(r=>setTimeout(r,10));const result=(await store.getChat('chat')).chat.messages.at(-1);assert.equal(result.loreUsage.entries.length,2);assert.equal(received.payload.messages[0].content,'写作要求');assert(received.payload.messages[1].content.includes('角色甲'));assert.equal(received.payload.messages[1].role,'user');assert.equal((await store.getChat('chat')).chat.messages[0].content,'小甲走向老码头');assert.equal((await store.get()).data.presets[0].params.system,'写作要求');await lore.select(emptyLoreSelection());assert.equal((await runner.start(data)).assistant.loreUsage.entries.length,2);assert.equal(calls,1);const ledger=await readFile(join(directory,'tasks/job.json'),'utf8');assert(!ledger.includes('小甲'));await runner.shutdown();
 });
