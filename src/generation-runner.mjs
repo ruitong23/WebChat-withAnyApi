@@ -6,7 +6,7 @@ import {readGenerationOutput,outputTokenLimit} from './generation-output.mjs';
 
 const validId=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id);
 const failure=(text,status=400)=>Object.assign(new Error(text),{status});
-export function createGenerationRunner({directory,store,allowPrivate=false,relayRequest=relay,limit=outputTokenLimit}){
+export function createGenerationRunner({directory,store,lore,allowPrivate=false,relayRequest=relay,limit=outputTokenLimit}){
  const tasks=new Map();let queue=Promise.resolve(),closing=false;
  const file=id=>join(directory,id+'.json');
  const ledger=task=>({id:task.id,chatId:task.chatId,messageId:task.messageId,fingerprint:task.fingerprint,status:task.status,startedAt:task.startedAt});
@@ -37,8 +37,10 @@ export function createGenerationRunner({directory,store,allowPrivate=false,relay
   const message=task.assistant;
   try{
    const apiKey=data.apiKey||await store.keyFor(data.baseUrl,data.profileId);
+   let payload=data.payload;
+   if(lore&&data.loreSelection){const prepared=await lore.prepare(payload,data.loreSelection);payload=prepared.payload;message.loreUsage=prepared.usage;bump(task);}
    task.controller.signal.throwIfAborted();
-   const request=new Request('http://generation.internal/api/relay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseUrl:data.baseUrl,apiKey,path:'/v1/chat/completions',payload:{...data.payload,stream:true}}),signal:task.controller.signal});
+   const request=new Request('http://generation.internal/api/relay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseUrl:data.baseUrl,apiKey,path:'/v1/chat/completions',payload:{...payload,stream:true}}),signal:task.controller.signal});
    const response=await relayRequest(request,{allowPrivate});
    if(!response.ok){const body=await response.json().catch(()=>({}));let text=body.error?.message||'模型请求失败（'+response.status+'）';if(apiKey)text=text.split(apiKey).join('[REDACTED]');throw new Error(text);}
    message.connectedAt=Date.now();bump(task);
@@ -57,7 +59,7 @@ export function createGenerationRunner({directory,store,allowPrivate=false,relay
   start(data){const operation=queue.then(async()=>{
    if(closing)throw failure('服务器正在停止，请稍后重试',503);
    if(!validId(data.id)||data.messageId!==data.id||typeof data.chatId!=='string'||!data.payload||!Array.isArray(data.payload.messages)||typeof data.payload.model!=='string')throw failure('生成任务数据格式无效');
-   const fingerprint=createHash('sha256').update(JSON.stringify([data.chatId,data.messageId,data.baseUrl,data.profileId,data.payload])).digest('hex');
+   const fingerprint=createHash('sha256').update(JSON.stringify([data.chatId,data.messageId,data.baseUrl,data.profileId,data.payload,...(data.loreSelection?[data.loreSelection]:[])])).digest('hex');
    let existing;try{existing=await load(data.id);}catch(error){if(error.status!==404)throw error;}
    if(existing){if(existing.fingerprint!==fingerprint)throw failure('此任务编号已用于其他请求',409);return snapshot(existing);}
    if([...tasks.values()].some(t=>t.status!=='finished'&&t.chatId===data.chatId))throw failure('这个对话已有正在生成的任务',409);

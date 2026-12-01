@@ -1,4 +1,5 @@
 import {createGenerationRunner} from '../src/generation-runner.mjs';
+import {createLoreStore} from '../src/lore-store.mjs';
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {relay} from '../src/relay.js';
@@ -16,10 +17,13 @@ const workspaceFile=process.env.LUMEN_WORKSPACE_FILE||join(dataDirectory,'worksp
 const workspaceStore=createWorkspaceStore(workspaceFile);
 // Finish migration/recovery before announcing a healthy service.
 await workspaceStore.revision();
-const generations=createGenerationRunner({directory:join(dirname(workspaceFile),'generation-tasks'),store:workspaceStore,allowPrivate:process.env.LUMEN_ALLOW_PRIVATE!=='false'});
+const lore=createLoreStore(join(dirname(workspaceFile),'lore'));
+const generations=createGenerationRunner({directory:join(dirname(workspaceFile),'generation-tasks'),store:workspaceStore,lore,allowPrivate:process.env.LUMEN_ALLOW_PRIVATE!=='false'});
 await generations.recover();
 const assets={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/relay.js':['relay.js','text/javascript; charset=utf-8'],'/vertex-express.js':['vertex-express.js','text/javascript; charset=utf-8'],'/vertex-catalog.js':['vertex-catalog.js','text/javascript; charset=utf-8'],'/i18n.js':['i18n.js','text/javascript; charset=utf-8'],'/response-utils.js':['response-utils.js','text/javascript; charset=utf-8'],'/workspace-client.js':['workspace-client.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 assets['/rendering.js']=['rendering.js','text/javascript; charset=utf-8'];
+assets['/lore-panel.js']=['lore-panel.js','text/javascript; charset=utf-8'];
+assets['/lore.css']=['lore.css','text/css; charset=utf-8'];
 const vendorAssets=JSON.parse(await readFile(new URL('vendor/manifest.json',root),'utf8'));
 for(const [name,type] of Object.entries(vendorAssets)){
  if(!/^[a-zA-Z0-9_./-]+$/.test(name)||name.split('/').some(part=>!part||part==='.'||part==='..'))throw new Error('Invalid vendor asset path');
@@ -37,6 +41,19 @@ const server=http.createServer(async(req,res)=>{
  const publicOrigin=process.env.LUMEN_PUBLIC_ORIGIN||((req.headers['x-forwarded-proto']==='https'?'https://':'http://')+req.headers.host);
  if(path.startsWith('/api/')){const origin=req.headers.origin;if(origin&&origin!==publicOrigin&&!( !process.env.LUMEN_PUBLIC_ORIGIN&&(origin==='http://'+req.headers.host||origin==='https://'+req.headers.host)))return json({error:'不接受其他网站的配置修改'},403);}
  if(path==='/health')return json({app:'lumen-studio',status:'running',storage:'server'});
+ if(path==='/api/lore'){
+  if(req.method==='GET')return json(await lore.catalog());
+  if(req.method==='PUT')return json({selection:await lore.select((await readJSON(req,2*1024**2)).selection)});
+  return json({error:'仅支持 GET 与 PUT'},405);
+ }
+ if(path==='/api/lore/import'){
+  if(req.method!=='POST')return json({error:'仅支持 POST'},405);
+  return json(await lore.import((await readJSON(req,32*1024**2)).files));
+ }
+ if(path==='/api/lore/preview'){
+  if(req.method!=='POST')return json({error:'仅支持 POST'},405);
+  const data=await readJSON(req,24*1024**2);return json(await lore.preview(data.selection,data.messages||[]));
+ }
  if(path==='/api/workspace'){
   if(req.method==='GET'){const url=new URL(req.url,'http://localhost');if(url.searchParams.has('since')&&url.searchParams.get('since')===String(await workspaceStore.revision())){res.writeHead(304,{'Cache-Control':'no-store'});res.end();return;}if(url.searchParams.get('view')==='sidebar'){let expandedProjects;try{if(url.searchParams.has('expanded'))expandedProjects=JSON.parse(url.searchParams.get('expanded'));}catch{return json({error:'目录加载设置无效'},400);}if(expandedProjects!==undefined&&!Array.isArray(expandedProjects))return json({error:'目录加载设置无效'},400);return json(publicRecord(await workspaceStore.getSidebar({expandedProjects,limit:url.searchParams.get('limit')||undefined,focus:url.searchParams.get('focus')??undefined,filter:url.searchParams.has('filter')?url.searchParams.get('filter'):undefined})));}return json(publicRecord(await workspaceStore.get()));}
   if(req.method==='PATCH'){const data=await readJSON(req,128*1024**2);let result;try{result=await workspaceStore.patch(data.changes);}catch(error){if(error.code)throw error;return json({error:error.message},400);}return json(publicResult(result),result.conflict?409:200);}

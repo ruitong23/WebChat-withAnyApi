@@ -120,3 +120,14 @@ npm test
 `npm run test:streaming` checks deferred output saves, incremental Markdown layout, safe rendering, stable reading position at completion, and sidebar order based on the latest output rather than clicks.
 
 This is an independent client and is not an official LM Studio product.
+
+
+### RP 资料选择（rp 分支）
+
+聊天框右下角的“资料选择”打开独立右侧菜单。可导入 JSON 文件夹、选择资料库，分别启停背景/场景/角色，并按条目关闭读取或固定常驻。资料自身的人名、英文名、别名和称呼用于匹配最近六条消息；需要在长段落或新对话中持续使用的角色可手动固定。自动匹配不使用额外模型调用。
+
+选择在当前网页中跨新对话沿用，并单独保存在服务器供刷新后恢复；不会修改 system prompt、预设或模型参数。菜单可预览下次将载入的条目和节选，实际发给模型的资料会随每次回复保存，关闭或更改资料不会改写历史记录。“允许读取”控制检索权限，“固定”让该条目在资料库和分类开启时持续加入请求。菜单使用覆盖层，不挤压聊天区域。
+
+导入支持当前结构的 `人物信息/作品/*.json`、`世界信息/作品/*.json` 和独立场景，以及包含场景/机构/NPC 分组的集合文件；不是 SillyTavern 全格式兼容导入器。索引、校验报告、schema、完整合集和空白状态模板默认跳过。按世界与条目 ID 去重，完整场景优先于索引摘要。人物长资料按身份、性格、说话方式、历史、知情边界等分配节选额度，避免历史挤掉性格。长条目有明确“节选”标记，可在菜单查看实际文本。
+
+私人资料及选择位于工作空间数据目录旁的 `lore/`，不在网页静态目录中。每个资料库独立 JSON，保留导入原文；默认选择独立 `selection.json`。备份时包含整个数据目录，不提交私人资料到 Git。也可在服务器执行 `node scripts/import-lore.mjs /path/to/settings /path/to/data`（运行中的服务需重启以重新读取 CLI 导入内容）。后端完成检索和请求注入，继续支持离线、关页后生成。菜单选择改变只影响后续请求。
