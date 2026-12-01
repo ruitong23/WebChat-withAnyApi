@@ -42,9 +42,12 @@ try{
  assert.equal(requests.filter(r=>r.url.includes('/api/chats/')).length,2);
  const patchBodies=requests.filter(r=>r.method==='PATCH').map(r=>r.body);assert(patchBodies.every(body=>body.changes.chats.every(c=>!c.chat)),'Browsing only saves view settings, not conversation bodies');
  await page.locator('#chat-list').evaluate(el=>{el.scrollTop=120;});await wait(async()=>(await record()).data.sidebar?.scrollTop>=100,'sidebar scroll memory');
- await page.reload();await page.locator('#msg-u48').waitFor();await shown(rootList,15);await shown(folder(p.id),4);await shown(folder(q.id),4);
+ await page.reload();await page.locator('#msg-u48').waitFor();await shown(rootList,7);await shown(folder(p.id),4);await shown(folder(q.id),4);
+ assert.equal(await count(),15,'Restored folders and the root share the initial page');
  assert.equal(await page.locator('[data-project="'+p.id+'"]').getAttribute('aria-expanded'),'true');
  assert((await page.locator('#chat-list').evaluate(el=>el.scrollTop))>=100);console.log('PASS independent root and folder pages, additive loading, lazy body fetch, and refresh restoration');
+ await folder(q.id).locator('[data-action="load-more"]').click();await shown(folder(q.id),5);await shown(rootList,7);await shown(folder(p.id),4);
+ await rootList.locator('[data-action="load-more"]').click();await shown(rootList,22);await shown(folder(p.id),4);await shown(folder(q.id),5);
  await page.locator('#chat-title').dragTo(page.locator('.project-row[data-drop-project="'+q.id+'"]'));
  await wait(async()=>(await record()).data.chats.find(c=>c.id===target.id)?.projectId===q.id,'drag active chat into folder');await saved();
  await page.waitForFunction(id=>document.querySelector(`[data-project="${id}"] small`)?.textContent==='6',q.id);

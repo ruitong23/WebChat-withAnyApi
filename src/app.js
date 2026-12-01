@@ -34,7 +34,8 @@ let state={page:'chat',profile:stored.profile||{name:t('API 连接'),baseUrl:'',
 state.active=state.chats.some(c=>c.id===state.active)?state.active:state.chats[0].id;
 state.projects=stored.projects||[];state.activeProject=stored.activeProject??'*';
 state.sidebar=stored.sidebar||{expandedProjects:[],limit:15,scrollTop:0};state.listing=initialWorkspace.listing;state.sidebarLoading=false;state.chatFilter=state.sidebar.filter||'';
-const sidebarLimits=new Map(),sidebarSeen=new Set(state.chatFilter?[]:state.listing?.ids);
+const sidebarLimits=new Map(Object.entries(state.listing?.limitsByGroup||{}));
+const sidebarSeen=new Set(state.chatFilter?[]:state.listing?.ids);
 let sidebarRequest=0;
 const sidebarView=()=>({
  expandedProjects:state.sidebar.expandedProjects,
@@ -116,7 +117,14 @@ async function selectProject(id){
  if(id!=='*'&&id&&!state.projects.some(p=>p.id===id))return;if(!(await flushSave()))return;
  state.activeProject=id;
  if(id==='*')state.sidebar.expandedProjects=[];
- else if(id){const expanded=state.sidebar.expandedProjects;state.sidebar.expandedProjects=expanded.includes(id)?expanded.filter(p=>p!==id):[id,...expanded];}
+ else if(id){
+  const expanded=state.sidebar.expandedProjects;
+  if(expanded.includes(id))state.sidebar.expandedProjects=expanded.filter(project=>project!==id);
+  else{
+   state.sidebar.expandedProjects=[id,...expanded];
+   sidebarLimits.set(id,Math.max(4,sidebarLimits.get(id)??0));
+  }
+ }
  await refreshSidebar();save();
 }
 function applySidebarRecord(record){
@@ -149,8 +157,8 @@ async function refreshSidebar(){
 async function loadMoreChats(group){
  if(state.sidebarLoading||!(await flushSave())||state.sidebarLoading)return;
  const previous=sidebarLimits.get(group),step=group?4:15;
- const shown=state.listing?.shownByGroup?.[group]||step;
- sidebarLimits.set(group,Math.max(previous||step,shown)+step);
+ const shown=state.listing?.shownByGroup?.[group]??0;
+ sidebarLimits.set(group,Math.max(previous??0,shown)+step);
  if(await refreshSidebar()===false){
   if(previous===undefined)sidebarLimits.delete(group);
   else sidebarLimits.set(group,previous);
@@ -226,7 +234,7 @@ function chatList(){
   groups.get(group).push(chat);
  }
  const more=group=>state.listing?.remainingByGroup?.[group]>0?`<button class="load-more" data-action="load-more" data-sidebar-group="${esc(group)}" ${state.sidebarLoading?'disabled':''}>${t('加载更多')}${icon('down')}</button>`:'';
- const empty=group=>`<p class="folder-empty">${filter?t('没有匹配的对话'):sidebarCount(group)?t('加载中…'):t('暂无对话')}</p>`;
+ const empty=group=>state.listing?.remainingByGroup?.[group]>0?'':`<p class="folder-empty">${filter?t('没有匹配的对话'):state.sidebarLoading&&sidebarCount(group)?t('加载中…'):t('暂无对话')}</p>`;
  const projects=state.projects.map(p=>{const open=expanded.includes(p.id),chats=groups.get(p.id)||[];return ui`<section class="chat-folder" data-folder="${esc(p.id)}"><div class="project-row ${focus===p.id?'selected':''}" data-drop-project="${esc(p.id)}"><button class="project-select" data-project="${esc(p.id)}" aria-expanded="${open}" title="${esc(p.name)}">${icon(open?'down':'chevron')}${icon('folder')}<span class="truncate grow">${esc(p.name)}</span><small>${sidebarCount(p.id)}</small></button>${ib(t('项目设置'),'project-settings:'+p.id,'settings')}</div>${open?`<div class="folder-chats" data-drop-project="${esc(p.id)}">${chats.length?chats.map(c=>chatRow(c,true)).join(''):empty(p.id)}${more(p.id)}</div>`:''}</section>`;}).join('');
  const root=groups.get('')||[];
  return ui`${projects}<section class="ungrouped-chats" data-drop-project=""><button class="ungrouped-heading" data-project=""><span>未分组</span><small>${sidebarCount('')}</small></button>${root.length?root.map(c=>chatRow(c)).join(''):empty('')}${more('')}</section>${state.sidebarLoading?`<p class="folder-empty" role="status">${t('加载中…')}</p>`:''}`;

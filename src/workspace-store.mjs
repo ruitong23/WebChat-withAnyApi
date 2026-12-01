@@ -92,36 +92,41 @@ export function createWorkspaceStore(filePath){
   return index;
  };
  const load=async()=>{const index=await loadIndex();return index.revision===0&&!index.data.chats?index:materialize(index);};
- const page=(index,options={})=>{
+ const page=(index,view)=>{
+  const initial=view===undefined,options=view||{};
   const projects=(index.data.projects||[]).map(p=>({id:p.id,name:p.name,created:p.created,path:projectPath(p.id),_etag:p._etag})),ids=new Set(projects.map(p=>p.id));
   const saved=index.data.sidebar||{limit:15,expandedProjects:ids.has(index.data.activeProject)?[index.data.activeProject]:[],scrollTop:0};
   const expanded=[...new Set(Array.isArray(options.expandedProjects)?options.expandedProjects:saved.expandedProjects)].filter(id=>ids.has(id));
-  const pageSize=(value,minimum)=>Math.trunc(Math.max(minimum,Math.min(100000,typeof value==='number'||typeof value==='string'?Number(value)||minimum:minimum)));
+  const pageSize=(value,fallback)=>{
+   const number=typeof value==='number'||typeof value==='string'?Number(value):NaN;
+   return Number.isFinite(number)?Math.trunc(Math.max(0,Math.min(100000,number))):fallback;
+  };
   const limit=pageSize(options.limit,15),focus=options.focus??index.data.activeProject;
-  const priority=focus===''?['',...expanded]:[...(expanded.includes(focus)?[focus]:[]),...expanded.filter(id=>id!==focus),''];
+  const priority=!initial&&focus===''?['',...expanded]:[...(expanded.includes(focus)?[focus]:[]),...expanded.filter(id=>id!==focus),''];
   const queryFilter=typeof options.filter==='string'?options.filter:saved.filter||'';
   const filter=queryFilter.toLowerCase(),all=index.data.chats||[];
   const keep=new Set(!filter&&Array.isArray(options.keep)?options.keep:[]);
   const counts=Object.fromEntries(['',...ids].map(id=>[id,0]));
-  const groups=new Map(priority.map(id=>[id,[]])),remainingByGroup=Object.create(null),shownByGroup=Object.create(null);
+  const groups=new Map(priority.map(id=>[id,[]])),remainingByGroup=Object.create(null),shownByGroup=Object.create(null),limitsByGroup=Object.create(null);
   for(const chat of all){
    const id=chat.projectId||'';counts[id]++;
    if(groups.has(id)&&(!filter||chat.title.toLowerCase().includes(filter)))groups.get(id).push(chat);
   }
-  let eligible=0;
+  let eligible=0,availableSlots=initial?15:Infinity;
   const visible=priority.flatMap(id=>{
    const chats=groups.get(id).sort((a,b)=>(time(b.lastOutputAt)||time(b.created))-(time(a.lastOutputAt)||time(a.created)));
    const projectLimit=object(options.projectLimits)&&Object.hasOwn(options.projectLimits,id)?options.projectLimits[id]:undefined;
-   const size=id?pageSize(projectLimit,4):limit;
+   const size=Math.min(id?pageSize(projectLimit,4):limit,availableSlots);
    const shown=chats.filter((chat,index)=>index<size||keep.has(chat.id));
-   eligible+=chats.length;shownByGroup[id]=shown.length;remainingByGroup[id]=chats.length-shown.length;
+   availableSlots-=shown.length;eligible+=chats.length;
+   limitsByGroup[id]=size;shownByGroup[id]=shown.length;remainingByGroup[id]=chats.length-shown.length;
    return shown;
   });
   const summaries=visible.map(({path,...c})=>c);
-  return {...index,partial:true,data:{...index.data,projects,chats:summaries,sidebar:{...saved,expandedProjects:expanded,limit:15,filter:queryFilter}},listing:{ids:visible.map(c=>c.id),limit,expandedProjects:expanded,total:all.length,eligible,remaining:eligible-visible.length,counts,shownByGroup,remainingByGroup},activeId:all.some(c=>c.id===index.data.active)?index.data.active:visible[0]?.id||all[0]?.id||''};
+  return {...index,partial:true,data:{...index.data,projects,chats:summaries,sidebar:{...saved,expandedProjects:expanded,limit:15,filter:queryFilter}},listing:{ids:visible.map(c=>c.id),limit,expandedProjects:expanded,total:all.length,eligible,remaining:eligible-visible.length,counts,limitsByGroup,shownByGroup,remainingByGroup},activeId:all.some(c=>c.id===index.data.active)?index.data.active:visible[0]?.id||all[0]?.id||''};
  };
  const getChatFrom=async(index,id)=>{const ref=(index.data.chats||[]).find(c=>c.id===id);if(!ref)throw Object.assign(new Error('对话不存在'),{status:404});const chat=await read(target(ref.path));return {chat,_etag:ref._etag,revision:index.revision};};
- const patch=async (changes,view={})=>{
+ const patch=async (changes,view)=>{
   if(!object(changes)||!object(changes.settings||{})||!Array.isArray(changes.chats||[])||!Array.isArray(changes.projects||[])||!Array.isArray(changes.moves||[]))throw new Error('工作空间数据格式无效');
   const index=await loadIndex();index.data.chats=index.data.chats||[];index.data.projects=index.data.projects||[];
   const conflicts=[],writes=new Map(),removals=new Set(),etags={},projectEtags={},remaps={chats:{},profiles:{}};
@@ -187,7 +192,7 @@ export function createWorkspaceStore(filePath){
   index.revision++;index.updatedAt=new Date().toISOString();index.catalogVersion=2;
   for(const path of writes.keys())removals.delete(path);
   const journal={version:1,index,writes:[...writes].map(([path,value])=>({path,value})),removals:[...removals]};await atomicWrite(journalPath,journal);await finish(journal);
-  if(Array.isArray(view.keep)&&Object.keys(remaps.chats).length)view={...view,keep:view.keep.map(id=>Object.hasOwn(remaps.chats,id)?remaps.chats[id]:id)};
+  if(Array.isArray(view?.keep)&&Object.keys(remaps.chats).length)view={...view,keep:view.keep.map(id=>Object.hasOwn(remaps.chats,id)?remaps.chats[id]:id)};
   return {record:withProfileEtags(page(index,view)),etags,projectEtags,remaps,conflicts};
  };
  const finishGeneration=(id,messageId,generationId,message)=>enqueue(async()=>{
