@@ -131,3 +131,5 @@ This is an independent client and is not an official LM Studio product.
 导入支持当前结构的 `人物信息/作品/*.json`、`世界信息/作品/*.json` 和独立场景，以及包含场景/机构/NPC 分组的集合文件；不是 SillyTavern 全格式兼容导入器。索引、校验报告、schema、完整合集和空白状态模板默认跳过。按世界与条目 ID 去重，完整场景优先于索引摘要。人物长资料按身份、性格、说话方式、历史、知情边界等分配节选额度，避免历史挤掉性格。长条目有明确“节选”标记，可在菜单查看实际文本。
 
 私人资料及选择位于工作空间数据目录旁的 `lore/`，不在网页静态目录中。每个资料库独立 JSON，保留导入原文；默认选择独立 `selection.json`。备份时包含整个数据目录，不提交私人资料到 Git。也可在服务器执行 `node scripts/import-lore.mjs /path/to/settings /path/to/data`（运行中的服务需重启以重新读取 CLI 导入内容）。后端完成检索和请求注入，继续支持离线、关页后生成。菜单选择改变只影响后续请求。
+
+资料注入兼容只允许首条 system 的本地聊天模板：发送前将原提示词和本次检索资料合并为唯一一条开头的 system 消息，保留用户/助手/工具消息顺序；不回写 system prompt 预设和对话原文。
