@@ -23,17 +23,18 @@ function names(value){
 function aliases(values){return [...new Set(values.flatMap(names).flatMap(s=>[s,s.replace(/[（(][^）)]*[）)]/g,'').trim(),...s.split(/[／/]/)]).map(s=>s.trim()).filter(s=>s.length>=2&&s.length<=90&&!/https?:|\n/.test(s)))];}
 const display=value=>typeof value==='string'?value:value?.zh_cn||value?.zh||value?.name_zh||value?.name||value?.en||'';
 const fileTitle=path=>path.split('/').at(-1).replace(/\.json$/i,'').replace(/^\d+_/,'').split('_')[0];
-function charTitle(o,path){return o.identity?.chinese_display_name||o.identity?.hero_name?.zh_cn||o.name||fileTitle(path);}
-const sectionOrder=['identity','canon','personality_and_motivation','portrayal','speech_and_dialogue','speech','knowledge_and_timeline','agent_runtime','offline_agent_guidance','offline_agent_instructions','relationships','appearance','movement_and_gestures','movement','wardrobe','wardrobe_and_cosmetics','world_context'];
+function charTitle(o,path){return o.identity?.chinese_display_name||o.identity?.display_name_zh||o.identity?.hero_name?.zh_cn||o.name||fileTitle(path);}
+const sectionOrder=['identity','canon','canon_background','personality_and_motivation','portrayal','speech_and_dialogue','speech','knowledge_and_timeline','knowledge_and_memory','agent_runtime','offline_agent_guidance','offline_agent_instructions','relationships','appearance','movement_and_gestures','movement','wardrobe','wardrobe_and_cosmetics','world_context'];
 export function normalizeLoreFiles(files){
  if(!Array.isArray(files)||files.length>2000)throw fail('每次最多导入 2,000 个 JSON 文件');
  const books=new Map();let ignored=0;
  for(const file of files){
   if(typeof file.path!=='string'||typeof file.content!=='string'||file.content.length>2000000)throw fail('资料文件格式或大小无效');
   const path=file.path.replaceAll('\\','/'),parts=path.split('/');if(parts.some(p=>!p||p==='.'||p==='..')||path.length>500)throw fail('资料文件路径无效');
-  const base=parts.at(-1);if(!/\.json$/i.test(base)||/^_|schema|校验|完整世界包|全部人物合集|当前世界状态|状态记录模板/i.test(base)){ignored++;continue;}
+  const base=parts.at(-1),inlineWorld=base==='_世界设定.json';
+  if(!/\.json$/i.test(base)||(!inlineWorld&&/^_/.test(base))||/schema|校验|完整世界包|全部人物合集|当前世界状态|状态记录模板/i.test(base)){ignored++;continue;}
   let o;try{o=JSON.parse(file.content.replace(/^\uFEFF/,''));}catch{throw fail('JSON 无效：'+path);}
-  if(!object(o)){ignored++;continue;}
+  if(!object(o)||inlineWorld&&(o.record_type!=='world'||!o.world_id)){ignored++;continue;}
   const category=parts.findIndex(p=>['人物信息','世界信息'].includes(p));
   const world=category>=0?parts[category+1]:parts.length>1?parts[0]:'我的资料';if(!world)throw fail('资料缺少名称');
   const bookId=hash('book:'+world).slice(0,24);if(!books.has(bookId))books.set(bookId,{id:bookId,name:world,entries:[],sources:[]});const book=books.get(bookId);
@@ -48,16 +49,23 @@ export function normalizeLoreFiles(files){
    add('character:'+(o.character_id||path),charTitle(o,path),'character',data,names(o.identity||o.name));continue;
   }
   if(o.scene_id){add('scene:'+o.scene_id,display(o.name)||fileTitle(path),'scene',o,names(o.name));continue;}
+  if(inlineWorld){
+   add('world:'+o.world_id,'世界入口','background',{title:o.title,baseline:o.baseline,uncertainties:o.uncertainties},[],true);
+   if(o.necessary_history)add('world:history','历史时间线','background',o.necessary_history);
+   if(o.daily_rhythm)add('world:daily','世界常识与日常','background',o.daily_rhythm);
+  }
   // World collections contain independently selectable scenes, factions or NPC groups.
   const body=o.content||o;let split=false;
   if(Array.isArray(body)){
    for(const row of body){if(!object(row))continue;const title=display(row.name)||row.name_zh||row.title||row.id;if(!title)continue;const type=/主要场景/.test(base)?'scene':'background';add(type+':'+(row.id||title),title,type,row,[row.aliases,row.names]);split=true;}
   }
   for(const [key,collection] of Object.entries(body)){
-   if(!/^(scenes|locations|factions|organizations|npc_groups|groups|regions)$/.test(key))continue;
+   if(!/^(scenes|locations|factions|organizations|npc_groups|groups|regions|background_entities)$/.test(key))continue;
    const rows=Array.isArray(collection)?collection:object(collection)?Object.entries(collection).map(([id,v])=>object(v)?{id,...v}:null).filter(Boolean):[];
-   for(const row of rows){if(!object(row))continue;const title=display(row.name)||row.name_zh||row.title||row.id;if(!title)continue;
-    const type=/scenes|locations/.test(key)?'scene':'background';add(type+':'+(row.id||title),title,type,row,[row.aliases,row.names]);split=true;
+   for(const row of rows){if(!object(row))continue;const title=display(row.name)||display(row.names)||row.name_zh||row.zh||row.title||row.id;if(!title)continue;
+    const type=/scenes|locations/.test(key)?'scene':'background';
+    const id=row.id||row.scene_id||row.region_id||row.group_id||row.entity_id||title;
+    add(type+':'+id,title,type,row,[row.aliases,row.names,row.name,row.en]);split=true;
    }
   }
   if(!split){const title=fileTitle(path),keys=[];const scan=v=>{if(!v||typeof v!=='object')return;for(const [k,x] of Object.entries(v)){if(/^(name|name_zh|term|aliases|search_aliases)$/.test(k))keys.push(...names(x));else if(typeof x==='object'&&!omit.test(k))scan(x);}};scan(body);
@@ -68,25 +76,47 @@ export function normalizeLoreFiles(files){
 const tokenWeight=char=>/[\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/u.test(char)||char.codePointAt(0)>0xffff?1:.25;
 export const estimateLoreTokens=text=>{let units=0;for(const char of text)units+=tokenWeight(char);return Math.ceil(units);};
 function clip(text,budget){let units=0,result='';for(const char of text){units+=tokenWeight(char);if(units>budget)break;result+=char;}return result;}
+
+// These fields describe how authors, importers, or simulators should operate.
+// Filter at request time to keep imported source files and their IDs intact.
+const referenceGuidance=new Set([
+ 'simulation_preferences','agent_runtime','offline_agent_guidance','offline_agent_instructions',
+ 'system_prompt','systemPrompt','main_prompt','post_history_instructions','instructions','guidance',
+ 'authority','design_intent','offline_reading','file_guide','completeness','loading_options',
+ 'load_one_file','load_selectively','default_style','philosophy','start_with','preferred_start',
+ 'start_without_interrogating_user','world_is_not_a_checklist','ending_policy','history_does_not_repeat',
+ 'reference_not_destiny','role_and_phase_handling','use_rule','use_note','extension_rule',
+ 'spawn_rule','use','usage','layout_rule','local_presence_rule','flexibility','do_not_auto_reset',
+ 'automatic_trigger','automatic_future_events','required_outcome','activation','adaptation',
+ 'simulation_rules','reading_contract','entry_rules','default_use_mode','resolution','trigger'
+]);
+function withoutReferenceGuidance(value){
+ if(Array.isArray(value))return value.map(withoutReferenceGuidance);
+ if(!object(value))return value;
+ return Object.fromEntries(Object.entries(value)
+  .filter(([key])=>!referenceGuidance.has(key))
+  .map(([key,child])=>[key,withoutReferenceGuidance(child)]));
+}
 function referenceContent(entry){
  const data=JSON.parse(entry.content);
  if(!object(data))return entry.content;
- if(entry.foundation==='日常与社会'&&Array.isArray(data.systems)){
+ if(entry.type==='background'&&data.authority&&data.scene_building&&data.flexibility_examples)return '';
+ if(entry.type==='background'&&Array.isArray(data.systems)&&data.world_brief){
   return JSON.stringify(data.systems.map(({domain,baseline,do_not_assume})=>({domain,baseline,do_not_assume})));
  }
- if(entry.foundation==='历史与时代'&&Array.isArray(data.events)){
+ if(entry.type==='background'&&Array.isArray(data.events)&&data.dating_rule){
   return JSON.stringify({dating_rule:data.dating_rule,events:data.events.map(({relative_phase,summary,status,uncertainty})=>({relative_phase,summary,status,uncertainty}))});
  }
- if(entry.foundation==='当前局势'&&Array.isArray(data.known_axes)){
+ if(entry.type==='background'&&Array.isArray(data.known_axes)){
   return JSON.stringify({as_of:data.as_of,factual_scope:data.factual_scope,known_axes:data.known_axes});
  }
  if(entry.always&&data.world_brief&&data.file_guide){
   const {setting,people,geography,time,daily_life,technology,knowledge}=data.world_brief;
   return JSON.stringify({world_brief:{setting,people,geography,time,daily_life,technology,knowledge},available_regions:data.available_regions});
  }
- if(entry.always&&data.authority&&data.scene_building&&data.flexibility_examples)return '';
  if(entry.type==='character'){
-  const {agent_runtime,offline_agent_guidance,offline_agent_instructions,...facts}=data;
+  const {agent_runtime}=data;
+  const facts=withoutReferenceGuidance(data);
   if(agent_runtime?.knowledge_boundaries)facts.agent_runtime={knowledge_boundaries:agent_runtime.knowledge_boundaries};
   // Put current facts first so the budget preserves usable details instead of
   // spending the identity section on alternate names and localization notes.
@@ -100,7 +130,12 @@ function referenceContent(entry){
   }
   return JSON.stringify(facts);
  }
- return entry.content;
+ if(entry.type==='scene'){
+  // Scene cards in the current library duplicate the world introduction.
+  const {world_brief,...scene}=data;
+  return JSON.stringify(withoutReferenceGuidance(scene));
+ }
+ return JSON.stringify(withoutReferenceGuidance(data));
 }
 function excerpt(entry,budget){
  if(entry.type!=='character')return clip(entry.content,budget);
@@ -111,7 +146,7 @@ function excerpt(entry,budget){
 }
 function heroFacts(data,budget){
  const identity=data.identity;
- if(!identity?.hero_name)return null;
+ if(!identity?.hero_name&&!identity?.display_name_zh)return null;
  const canon=data.canon||{};
  const speech=data.speech_and_dialogue||{};
  const items=value=>Array.isArray(value)?value:[];
@@ -126,14 +161,16 @@ function heroFacts(data,budget){
   lines.push(line);
   remaining-=cost;
  };
- add('当前身份与处境',canon.current_state?.text||canon.current_state);
- add('人物定位',canon.one_sentence);
- add('常用姓名',identity.real_name);
- add('出身与活动范围',identity.base_summary);
- add('年龄',identity.age);
+ add('当前身份与处境',canon.current_state?.text||canon.current_state||identity.current_life_status);
+ add('人物定位',canon.one_sentence||data.canon_background?.summary);
+ add('常用姓名',identity.real_name_zh_transliteration||identity.real_name);
+ add('出身与活动范围',identity.base_summary||identity.homeworld_published);
+ add('年龄',identity.age??identity.age_published);
  add('说话方式',speech.syntax_and_rhetoric);
- for(const trait of items(data.personality_and_motivation?.core_traits))add('性格',trait);
+ for(const line of items(data.speech?.cadence_and_register))add('说话方式',line);
+ for(const trait of items(data.personality_and_motivation?.core_traits||data.portrayal?.traits))add('性格',trait);
  for(const ability of items(canon.ability_summary?.items))add('能力',ability);
+ for(const ability of items(data.movement?.current_signature_tools))add('能力与装备',ability);
  for(const relation of items(data.relationships?.direct)){
   if(relation?.target_name&&relation.type)add('关系',`${relation.target_name}（${relation.type}）${relation.known_history||''}`);
  }
@@ -143,10 +180,64 @@ function heroFacts(data,budget){
  for(const item of items(data.movement_and_gestures?.signature_actions?.items))add('常用动作',item);
  return lines.join('\n');
 }
-function matchAlias(text,entry){return entry.aliases.flatMap(alias=>{const given=alias.match(/^([\u3400-\u9fff]{2,4})[·・]/)?.[1];const head=alias.split(/[：:]/)[0].trim();return [alias,...(given?[given]:[]),...(head!==alias&&head.length>=2?[head]:[])];}).find(alias=>{const value=alias.normalize('NFKC').toLowerCase();let offset=text.indexOf(value);while(offset>=0){if(!/^[\x00-\x7f]+$/.test(value)||(!/[\p{L}\p{N}_]/u.test(text[offset-1]||'')&&!/[\p{L}\p{N}_]/u.test(text[offset+value.length]||'')))return true;offset=text.indexOf(value,offset+1);}return false;});}
+
+const referenceLabels={
+ name:'名称',title:'名称',description:'描述',summary:'概述',text:'内容',region_id:'区域',
+ classification:'地区与类型',region_label:'地区',kind_label:'类型',canon_context:'原作背景',
+ world_brief:'世界概况',setting:'世界背景',quick_world_image:'背景概况',quick_image:'背景概况',
+ default_world_state:'默认时代',daily_life:'日常生活',geography:'地理',time:'时代',technology:'科技',
+ status:'资料性质',scene_material_status:'素材性质',detail_status:'素材性质',relative_phase:'时代',
+ status_at_snapshot:'当前状态',canon_summary:'已知背景',canon_anchor:'原作依据',anchor:'原作依据',
+ as_of:'资料时间',factual_scope:'事实范围',known_axes:'已知局势',axis:'局势主题',known:'已知',open:'未确定',
+ events:'历史事件',uncertainty:'不确定之处',dating_rule:'时间线说明',
+ domain:'主题',baseline:'基本情况',do_not_assume:'资料边界',
+ space_palette:'空间结构',zones:'可用空间',outside_frame:'周边环境',
+ daily_activity_palette:'日常活动素材',ordinary_activity_options:'日常活动素材',
+ atmosphere_options:'氛围素材',sensory_detail_options:'感官素材',scene_state:'可变场景细节',
+ defaults_are_not_facts:'素材适用范围',changeable_details:'可变细节',known_limits:'资料边界',
+ optional_tensions:'可选冲突素材',arrival_paths:'可选进入方式',npc_groups:'常见人群',
+ possible_roles:'可能身份',everyday_goals:'日常目标',factions_in_context:'相关势力',
+ common_interests:'主要利益',connections:'关联',items:''
+};
+const referenceIdentifiers=new Set([
+ 'id','scene_id','region','kind','title','file','translation_note','layout_rule',
+ 'counts','character_index_relative','existing_character_library_relative',
+ 'canon_organization_or_species_source_ids','possible_npc_group_ids','optional_familiar_character_ids',
+ 'scene_ids','npc_group_ids','suggested_scene_ids'
+]);
+
+function worldFacts(data,budget){
+ const facts=[];
+ function collect(value,label=''){
+  if(Array.isArray(value)){
+   for(const item of value)collect(item,label);
+  }else if(object(value)){
+   for(const [key,item] of Object.entries(value)){
+    if(referenceIdentifiers.has(key))continue;
+    const field=referenceLabels[key]??key.replaceAll('_',' ');
+    collect(item,[label,field].filter(Boolean).join(' · '));
+   }
+  }else if((typeof value==='string'&&value.trim())||typeof value==='number'){
+   facts.push(label?`${label}：${value}`:String(value));
+  }
+ }
+ collect(data);
+ const lines=[];
+ let remaining=budget;
+ for(const line of facts){
+  const cost=estimateLoreTokens(line+'\n');
+  if(cost>remaining)continue;
+  lines.push(line);
+  remaining-=cost;
+ }
+ if(lines.length!==facts.length&&remaining>=estimateLoreTokens('［资料节选］'))lines.push('［资料节选］');
+ return lines.length&&lines[0]!=='［资料节选］'?lines.join('\n'):'';
+}
+function matchAlias(text,entry){return entry.aliases.flatMap(alias=>{const given=alias.match(/^([\u3400-\u9fff]{2,4})[·・]/)?.[1];const head=alias.split(/[：:]/)[0].trim();return [alias,...(given?[given]:[]),...(head!==alias&&head.length>=2?[head]:[])];}).find(alias=>{const value=alias.normalize('NFKC').toLowerCase();let offset=text.indexOf(value);while(offset>=0){if(!/^[\x00-\x7f]+$/.test(value)||(!/[\p{Script=Latin}\p{N}_]/u.test(text[offset-1]||'')&&!/[\p{Script=Latin}\p{N}_]/u.test(text[offset+value.length]||'')))return true;offset=text.indexOf(value,offset+1);}return false;});}
 function libraryAliases(book){
  if(book.aliases)return book.aliases;
- const values=[book.name];for(const source of book.sources||[]){let data;try{data=JSON.parse(source.content.replace(/^\uFEFF/,''));}catch{continue;}values.push(data.metadata?.franchise,data.world_context?.series,data.work);}
+ const shorthand=book.name.match(/^([a-z][a-z0-9 .-]{2,})(?=[\u3400-\u9fff])/i)?.[1].trim();
+ const values=[book.name,shorthand];for(const source of book.sources||[]){let data;try{data=JSON.parse(source.content.replace(/^\uFEFF/,''));}catch{continue;}values.push(data.franchise,data.metadata?.franchise,data.world_context?.series,data.work);}
  // Extract literal franchise names once, never ask a model or scan source prose per turn.
  book.aliases=aliases(values.filter(Boolean)).flatMap(name=>[name,...name.split(/\s+[\/／]\s+|\s*\/\s*/)]).filter(name=>name.length>=2&&name.length<=90);return book.aliases;
 }
@@ -154,7 +245,7 @@ const messageText=message=>typeof message?.content==='string'?message.content:(m
 const normalizeText=text=>text.normalize('NFKC').toLowerCase();
 function foundationTopic(entry){
  if(entry.type!=='background')return '';
- const source=entry.source.split('/').at(-1);
+ const source=entry.title+' '+entry.source.split('/').at(-1);
  if(/世界常识与日常|日常生活与环境/.test(source))return '日常与社会';
  if(/历史时间线|历史与可选阶段/.test(source))return '历史与时代';
  if(/当前局势/.test(source))return '当前局势';
@@ -307,7 +398,9 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
   if(!reference){usage.skipped.push({...meta,reason:'仅含模拟指令'});continue;}
   const full=head+reference;
   const excerptBudget=cap-estimateLoreTokens(head)-20;
-  const facts=entry.type==='character'?heroFacts(JSON.parse(reference),excerptBudget):null;
+  const data=JSON.parse(reference);
+  const facts=entry.type==='character'?heroFacts(data,excerptBudget):worldFacts(data,excerptBudget);
+  if(entry.type!=='character'&&!facts){usage.skipped.push({...meta,reason:'没有可发送的资料节选'});continue;}
   const content=facts?head+facts:estimateLoreTokens(full)<=cap?full:head+excerpt({...entry,content:reference},excerptBudget)+'\n[资料节选结束]';
   const tokens=estimateLoreTokens(content);remaining-=tokens;blocks.push(content);usage.entries.push({...meta,tokens,excerpt:content,partial:content!==head+entry.content});usage.tokens+=tokens;
  }
@@ -333,7 +426,6 @@ export function injectLoreMessages(messages,text=''){
   '【本轮剧情设定】',
   text,
   '【设定结束】',
-  '使用相关设定时，沿用卡片中的当前身份和关系。写作时将相关细节融入人物和场景。',
   '',
   '【本轮用户请求】',
   ''

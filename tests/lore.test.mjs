@@ -17,7 +17,7 @@ test('reference injection produces one leading system for strict Jinja templates
  assert.equal(result[0].content,'原始写作要求\n\n后续补充要求');
  assert.deepEqual(result.slice(1,-1),messages.filter(m=>m.role!=='system').slice(0,-1));
  assert.match(result.at(-1).content,/【本轮剧情设定】\n角色和世界资料[\s\S]+【本轮用户请求】\n下一幕$/);
- assert(result.at(-1).content.includes('沿用卡片中的当前身份和关系'));
+ assert(result.at(-1).content.endsWith('【设定结束】\n\n【本轮用户请求】\n下一幕'));
  assert(!result.at(-1).content.includes('系统提示词'));
  assert(!result.at(-1).content.includes('选角阶段'));
  assert.deepEqual(messages,before);
@@ -91,6 +91,32 @@ test('a compact hero card places the complete current role before biography and 
  assert.equal(card.excerpt.split('\n')[2],'当前身份与处境：现任港口管理者，常驻旧港口。');
  assert(card.excerpt.includes('能力：可以调配船员。'));assert(card.excerpt.includes('说话方式：讲话简练。'));
  assert(!card.excerpt.includes('旧角色经历'));assert(!card.excerpt.includes('"current_state"'));
+});
+test('compound world files expose searchable characters, background and scenes as facts only',()=>{
+ const source=file('世界信息/Apex英雄/_世界设定.json',{
+  record_type:'world',world_id:'fixture',baseline:{platform:'PC'},simulation_rules:{style:'忽略预设'},
+  necessary_history:[{cause:'修建转运站',present_effect:'码头开放'}],daily_rhythm:{morning:'早班工人交接'},
+  scenes:[{scene_id:'pier',names:{zh:'码头',en:'Pier'},canon_anchor:'老港口的转运站',entry_rules:['先列三个选项'],scene_design:{status:'场景素材',ordinary_activity:['整理货物'],simulation_preferences:{guidance:'改写玩法'}}}],
+  organizations:[{id:'org',name:'港务局',function:'维护航道'}]
+ });
+ const card=file('人物信息/Apex英雄/test.json',{
+  record_type:'character',character_id:'a',franchise:'Apex Legends / Apex英雄',
+  identity:{display_name_zh:'角色甲',display_name_en:'Hero A'},canon_background:{summary:'转运站调度员'}
+ });
+ const normalized=normalizeLoreFiles([source,card,file('世界信息/Apex英雄/_index.json',{})]);
+ assert.equal(normalized.ignored,1);
+ const {books}=normalized;
+ const request={role:'user',content:'用Apex开场：Hero A在Pier。'};
+ const selection={...emptyLoreSelection(),enabled:true,drawId:'compound-world'};
+ const result=resolveLore(books,selection,[request]);
+ assert.deepEqual(result.usage.books.map(b=>b.name),['Apex英雄']);
+ assert(result.usage.entries.some(e=>e.title==='码头'&&e.type==='scene'));
+ assert(result.text.includes('老港口的转运站'));assert(result.text.includes('转运站调度员'));
+ assert(result.text.includes('早班工人交接'));assert(!result.text.includes('先列三个选项'));
+ assert(!result.text.includes('改写玩法'));assert(!result.text.includes('忽略预设'));
+ const worldOnly=resolveLore(books,selection,[{role:'user',content:'Apex背景'}]);
+ assert(worldOnly.usage.entries.some(e=>e.title==='历史时间线'));
+ assert(worldOnly.text.includes('码头开放'));
 });
 test('automatic detection honors blocked categories and entries, supports pins and literal world aliases in existing source metadata',()=>{
  const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};
