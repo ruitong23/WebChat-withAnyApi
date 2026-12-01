@@ -9,7 +9,7 @@ import {createWorkspaceStore} from '../src/workspace-store.mjs';
 const root=fileURLToPath(new URL('../work/lore-unit/',import.meta.url));await mkdir(root,{recursive:true});
 const file=(path,value)=>({path,content:JSON.stringify(value)});
 const files=[file('设定/人物信息/World/人物.json',{character_id:'hero',identity:{chinese_display_name:'角色甲',english_display_name:'Hero A',search_aliases:['小甲','甲同学'],aliases:[{name:'守门人（称号）',note:'not an alias'}]},canon:{facts:['角色甲住在港口']},speech:{style:'简短直接'},source_catalog:[{url:'https://not-needed.example'}]}),file('设定/世界信息/World/00_世界入口.json',{world_brief:{setting:'测试世界'}}),file('设定/世界信息/World/01_主要场景库.json',{content:{scenes:[{id:'dock',name:'旧港口',aliases:['老码头'],description:'石头铺成的港口'},{id:'room',name:'书房',description:'一个书架'}]}}),file('设定/世界信息/Other/00_世界入口.json',{world_brief:{setting:'另一个世界'}}),file('设定/人物信息/World/_全部人物合集.json',{character_id:'duplicated'}),file('设定/世界信息/World/_校验报告.json',{result:'ok'})];
-function fixture(){const normalized=normalizeLoreFiles(files),book=normalized.books.find(b=>b.name==='World'),selection={...emptyLoreSelection(),enabled:true,books:[book.id]};return {...normalized,book,selection};}
+function fixture(){const normalized=normalizeLoreFiles(files),book=normalized.books.find(b=>b.name==='World'),selection={...emptyLoreSelection(),enabled:true,scope:'manual',books:[book.id]};return {...normalized,book,selection};}
 test('folder import separates worlds, extracts supplied aliases, splits scenes and excludes reports/duplicates',()=>{
  const {books,book,ignored}=fixture();assert.equal(books.length,2);assert.equal(book.entries.length,4);assert.equal(ignored,2);const hero=book.entries.find(e=>e.type==='character');assert(hero.aliases.includes('守门人'));assert(hero.aliases.includes('甲同学'));assert(!hero.aliases.includes('not an alias'));assert(!hero.content.includes('not-needed.example'));assert.equal(book.entries.filter(e=>e.type==='scene').length,2);
 });
@@ -23,6 +23,24 @@ test('pinning survives pronouns, token budgets are enforced, preview preserves e
 });
 test('English aliases match names at boundaries instead of arbitrary word fragments',()=>{
  const {books,book,selection}=fixture(),hero=book.entries.find(e=>e.type==='character');hero.aliases=['Ana'];assert(!resolveLore(books,selection,[{role:'user',content:'banana'}]).usage.entries.some(e=>e.id===hero.id));assert(resolveLore(books,selection,[{role:'user',content:'Ana, come here'}]).usage.entries.some(e=>e.id===hero.id));
+});
+test('enabling automatic mode detects related worlds without a library selection and does not inject unrelated foundations',()=>{
+ const {books,book}=fixture(),selection={...emptyLoreSelection(),enabled:true};
+ const result=resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]);assert.deepEqual(result.usage.books.map(b=>b.id),[book.id]);assert.equal(result.usage.entries.length,3);assert(!result.text.includes('另一个世界'));
+ const worldOnly=resolveLore(books,selection,[{role:'user',content:'World 背景下的新故事'}]);assert.equal(worldOnly.usage.entries.length,1);assert.equal(worldOnly.usage.entries[0].title,'世界入口');
+ assert.equal(resolveLore(books,selection,[{role:'user',content:'今天天气很好'}]).text,'');assert.equal(resolveLore(books,selection,[{role:'user',content:'世界入口'}]).text,'');
+ selection.scope='manual';assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).text,'');
+ selection.books=[book.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'甲同学来到老码头'}]).usage.entries.length,3);
+});
+test('automatic detection honors blocked categories and entries, supports pins and literal world aliases in existing source metadata',()=>{
+ const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};
+ selection.excluded=[hero.id];assert.equal(resolveLore(books,selection,[{role:'user',content:'小甲'}]).text,'');selection.excluded=[];selection.types.character=false;assert.equal(resolveLore(books,selection,[{role:'user',content:'小甲'}]).text,'');
+ selection.types.character=true;selection.pinned=[hero.id];assert(resolveLore(books,selection,[{role:'user',content:'她继续向前'}]).usage.entries.some(e=>e.id===hero.id));
+ selection.pinned=[];delete book.aliases;book.sources[0].content=JSON.stringify({metadata:{franchise:'Example / 测试宇宙'}});const result=resolveLore(books,selection,[{role:'user',content:'测试宇宙背景'}]);assert.equal(result.usage.books.length,1);assert(result.usage.books[0].reason.includes('测试宇宙'));assert.equal(result.usage.entries.length,1);
+});
+test('existing full Chinese names can match their given name and two-character background names still select a world',()=>{
+ const {books,book}=fixture(),hero=book.entries.find(e=>e.type==='character'),selection={...emptyLoreSelection(),enabled:true};hero.aliases=['玛丽娜·杜潘-程'];assert(resolveLore(books,selection,[{role:'user',content:'玛丽娜回到学校'}]).usage.entries.some(e=>e.id===hero.id));
+ const place=book.entries.find(e=>e.type==='scene');place.type='background';place.title='黑爪';place.aliases=['黑爪：掌权体系'];assert(resolveLore(books,selection,[{role:'user',content:'黑爪的活动'}]).usage.entries.some(e=>e.id===place.id));
 });
 test('array world collections are split and a scene index cannot duplicate or replace the full scene',()=>{
  const {books}=normalizeLoreFiles([file('世界信息/World/01_主要场景库.json',{content:[{id:'library',name:'图书馆',description:'书架之间的通道'}]}),file('世界信息/World/场景/旧港.json',{scene_id:'dock',name:{zh_cn:'旧港口',en:'Old Dock'},details:'完整的场景细节'.repeat(100)}),file('世界信息/World/07_地点索引.json',{scenes:[{id:'dock',name:'码头',summary:'摘要'}]})]);const scenes=books[0].entries.filter(e=>e.type==='scene');assert.equal(scenes.length,2);const dock=scenes.find(e=>e.aliases.includes('Old Dock'));assert(dock.content.includes('完整的场景细节'));assert(dock.aliases.includes('码头'));

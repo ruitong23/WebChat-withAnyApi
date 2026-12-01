@@ -3,3 +3,5 @@
 @media(max-width:520px){.lore-body{padding:16px}.lore-head{padding:12px 16px}.lore-footer{padding-inline:16px}.lore-launch{min-height:36px}.lore-types{gap:24px}}
 
 .lore-drawer .hint{font-size:12px;line-height:1.65;margin:8px 0}.lore-drawer #lore-search{display:block;width:100%;min-height:40px;padding:9px 12px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);margin:12px 0;font-size:13px}.lore-drawer .lore-footer select{min-height:36px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)}
+
+.lore-scope{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;margin:12px 0}.lore-scope select{min-height:36px;max-width:210px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font:inherit}

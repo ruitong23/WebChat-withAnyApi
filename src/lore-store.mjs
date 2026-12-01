@@ -5,13 +5,14 @@ import {createHash,randomUUID} from 'node:crypto';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
-export const emptyLoreSelection=()=>({enabled:false,books:[],types:{background:true,scene:true,character:true},excluded:[],pinned:[],budget:12000});
+export const emptyLoreSelection=()=>({enabled:false,scope:'auto',books:[],types:{background:true,scene:true,character:true},excluded:[],pinned:[],budget:12000});
 export function validateLoreSelection(value){
  if(!object(value)||typeof value.enabled!=='boolean')throw fail('资料选择格式无效');
  const out=emptyLoreSelection();
  for(const key of ['books','excluded','pinned']){if(!Array.isArray(value[key])||value[key].length>10000||value[key].some(id=>typeof id!=='string'||!/^[a-f0-9]{24}$/.test(id)))throw fail('资料编号无效');out[key]=[...new Set(value[key])];}
  if(!object(value.types)||['background','scene','character'].some(k=>typeof value.types[k]!=='boolean'))throw fail('资料分类选择无效');
- out.enabled=value.enabled;out.types={...value.types};out.budget=Math.min(24000,Math.max(1000,Number(value.budget)||12000));return out;
+ if(value.scope!==undefined&&!['auto','manual'].includes(value.scope))throw fail('资料匹配范围无效');
+ out.scope=value.scope||'auto';out.enabled=value.enabled;out.types={...value.types};out.budget=Math.min(24000,Math.max(1000,Number(value.budget)||12000));return out;
 }
 const omit=/^(?:\$schema|sources?|source_catalog|source_ids|basis_source_ids|provenance|metadata|catalogue|all_playable_heroes_matrix|incoming_mentions|evidence_legend|performer_.*|voice_cast_reference)$/;
 function clean(value){if(Array.isArray(value))return value.map(clean);if(object(value))return Object.fromEntries(Object.entries(value).filter(([key])=>!omit.test(key)).map(([key,v])=>[key,clean(v)]));return value;}
@@ -74,17 +75,32 @@ function excerpt(entry,budget){
  if(!groups.length)return clip(entry.content,budget);
  const weight=groups.reduce((n,g)=>n+g.weight,0);return groups.map(g=>g.name+'：'+clip(JSON.stringify(g.data),Math.max(0,Math.floor(budget*g.weight/weight)-estimateLoreTokens(g.name)-8))+'\n').join('');
 }
-function matchAlias(text,entry){return entry.aliases.find(alias=>{const value=alias.normalize('NFKC').toLowerCase();let offset=text.indexOf(value);while(offset>=0){if(!/^[\x00-\x7f]+$/.test(value)||(!/[\p{L}\p{N}_]/u.test(text[offset-1]||'')&&!/[\p{L}\p{N}_]/u.test(text[offset+value.length]||'')))return true;offset=text.indexOf(value,offset+1);}return false;});}
+function matchAlias(text,entry){return entry.aliases.flatMap(alias=>{const given=alias.match(/^([\u3400-\u9fff]{2,4})[·・]/)?.[1];const head=alias.split(/[：:]/)[0].trim();return [alias,...(given?[given]:[]),...(head!==alias&&head.length>=2?[head]:[])];}).find(alias=>{const value=alias.normalize('NFKC').toLowerCase();let offset=text.indexOf(value);while(offset>=0){if(!/^[\x00-\x7f]+$/.test(value)||(!/[\p{L}\p{N}_]/u.test(text[offset-1]||'')&&!/[\p{L}\p{N}_]/u.test(text[offset+value.length]||'')))return true;offset=text.indexOf(value,offset+1);}return false;});}
+function libraryAliases(book){
+ if(book.aliases)return book.aliases;
+ const values=[book.name];for(const source of book.sources||[]){let data;try{data=JSON.parse(source.content.replace(/^\uFEFF/,''));}catch{continue;}values.push(data.metadata?.franchise,data.world_context?.series,data.work);}
+ // Extract literal franchise names once, never ask a model or scan source prose per turn.
+ book.aliases=aliases(values.filter(Boolean)).flatMap(name=>[name,...name.split(/\s+[\/／]\s+|\s*\/\s*/)]).filter(name=>name.length>=2&&name.length<=90);return book.aliases;
+}
 export function resolveLore(books,selection,messages=[]){
- selection=validateLoreSelection(selection);const usage={enabled:selection.enabled,entries:[],skipped:[],tokens:0,budget:selection.budget};
+ selection=validateLoreSelection(selection);const usage={enabled:selection.enabled,scope:selection.scope,books:[],entries:[],skipped:[],tokens:0,budget:selection.budget};
  if(!selection.enabled)return {usage,text:'',candidates:[]};
  const chosen=new Set(selection.books),excluded=new Set(selection.excluded),pinned=new Set(selection.pinned);
  const recent=messages.filter(m=>m.role==='user'||m.role==='assistant').slice(-6).map(m=>typeof m.content==='string'?m.content:(m.content||[]).filter(p=>p.type==='text').map(p=>p.text).join('\n')).join('\n').normalize('NFKC').toLowerCase();
  const candidates=[];
- for(const book of books)if(chosen.has(book.id))for(const entry of book.entries){
-  const hit=matchAlias(recent,entry);if(!entry.always&&!hit&&!pinned.has(entry.id))continue;
+ const scans=books.filter(book=>selection.scope==='auto'||chosen.has(book.id)).map(book=>({book,hits:new Map(book.entries.map(entry=>[entry.id,matchAlias(recent,entry)]))}));
+ // Generic background labels shared by worlds cannot by themselves select every library.
+ const backgroundMatches=new Map();for(const {book,hits} of scans)for(const entry of book.entries){const hit=hits.get(entry.id);if(entry.type==='background'&&!entry.always&&hit&&hit.length>=2&&!['世界','背景','场景','角色','人物','设定','日常','历史'].includes(hit)&&!excluded.has(entry.id)&&selection.types.background){const key=hit.normalize('NFKC').toLowerCase();if(!backgroundMatches.has(key))backgroundMatches.set(key,new Set());backgroundMatches.get(key).add(book.id);}}
+ for(const {book,hits} of scans){
+  const worldHit=selection.scope==='auto'&&matchAlias(recent,{aliases:libraryAliases(book)});
+  const signal=book.entries.find(entry=>!excluded.has(entry.id)&&selection.types[entry.type]&&(pinned.has(entry.id)||hits.get(entry.id)&&(entry.type!=='background'||!entry.always&&backgroundMatches.get(hits.get(entry.id).normalize('NFKC').toLowerCase())?.size===1)));
+  if(selection.scope==='auto'&&!worldHit&&!signal)continue;
+  usage.books.push({id:book.id,name:book.name,reason:selection.scope==='manual'?'手动限定':worldHit?'命中世界名：'+worldHit:selection.pinned.includes(signal.id)?'固定资料：'+signal.title:'命中资料：'+signal.title});
+  for(const entry of book.entries){
+  const hit=hits.get(entry.id);if(!entry.always&&!hit&&!pinned.has(entry.id))continue;
   const reason=pinned.has(entry.id)?'手动固定':entry.always?'世界基础背景':'命中称呼：'+hit;
   candidates.push({...entry,reason,allowed:!excluded.has(entry.id)&&selection.types[entry.type]});
+  }
  }
  candidates.sort((a,b)=>Number(pinned.has(b.id))-Number(pinned.has(a.id))||Number(b.type==='character')-Number(a.type==='character')||Number(b.always)-Number(a.always)||a.id.localeCompare(b.id));
  const blocks=[];let remaining=selection.budget;
