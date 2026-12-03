@@ -144,7 +144,28 @@ function excerpt(entry,budget){
  if(!groups.length)return clip(entry.content,budget);
  const weight=groups.reduce((n,g)=>n+g.weight,0);return groups.map(g=>g.name+'：'+clip(JSON.stringify(g.data),Math.max(0,Math.floor(budget*g.weight/weight)-estimateLoreTokens(g.name)-8))+'\n').join('');
 }
-function heroFacts(data,budget){
+function wardrobeFacts(data,options){
+ const clothing=data.appearance?.wardrobe;
+ const cosmetics=data.wardrobe_and_cosmetics;
+ const wardrobe=data.wardrobe;
+ const items=value=>Array.isArray(value)?value:[];
+ const lines=[];
+ const add=(label,item)=>{
+  if(typeof item==='string'&&item.trim())lines.push([label,item]);
+  if(!object(item)||typeof item.description!=='string'||!item.description.trim())return;
+  lines.push([label,[item.name,item.description,item.requires].filter(value=>typeof value==='string'&&value.trim()).join(' · ')]);
+ };
+ add('常用服装',clothing?.primary);
+ for(const item of items(cosmetics?.default_outfit?.items))add('常用服装',item);
+ if(!options)return lines;
+ for(const group of [clothing?.alternatives,cosmetics?.representative_variants,wardrobe?.primary_and_alternatives,wardrobe?.options]){
+  for(const item of items(group))add('服装选项',item);
+ }
+ for(const item of [...items(cosmetics?.special_states),...items(wardrobe?.special_forms)])add('特殊形态',item);
+ add('自然形态',wardrobe?.natural_form);
+ return lines;
+}
+function heroFacts(data,budget,wantsOutfit){
  const identity=data.identity;
  if(!identity?.hero_name&&!identity?.display_name_zh)return null;
  const canon=data.canon||{};
@@ -166,6 +187,7 @@ function heroFacts(data,budget){
  add('常用姓名',identity.real_name_zh_transliteration||identity.real_name);
  add('出身与活动范围',identity.base_summary||identity.homeworld_published);
  add('年龄',identity.age??identity.age_published);
+ if(wantsOutfit)for(const [label,value] of wardrobeFacts(data,true))add(label,value);
  add('说话方式',speech.syntax_and_rhetoric);
  for(const line of items(data.speech?.cadence_and_register))add('说话方式',line);
  for(const trait of items(data.personality_and_motivation?.core_traits||data.portrayal?.traits))add('性格',trait);
@@ -174,7 +196,7 @@ function heroFacts(data,budget){
  for(const relation of items(data.relationships?.direct)){
   if(relation?.target_name&&relation.type)add('关系',`${relation.target_name}（${relation.type}）${relation.known_history||''}`);
  }
- for(const item of items(data.wardrobe_and_cosmetics?.default_outfit?.items))add('常用服装',item);
+ if(!wantsOutfit)for(const [label,value] of wardrobeFacts(data,false))add(label,value);
  for(const fact of items(data.agent_runtime?.knowledge_boundaries?.does_not_automatically_know))add('未必知情',fact);
  for(const item of items(data.appearance?.body_face_hair))add('外观',item);
  for(const item of items(data.movement_and_gestures?.signature_actions?.items))add('常用动作',item);
@@ -301,6 +323,7 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
  if(!selection.enabled)return {usage,text:'',candidates:[]};
  const chosen=new Set(selection.books),excluded=new Set(selection.excluded),pinned=new Set(selection.pinned);
  const latestUser=normalizeText(messageText(messages.findLast(message=>message.role==='user')));
+ const wantsOutfit=/服装|服饰|穿着|衣服|穿搭|换装|制服|皮肤|战衣|变身|\b(?:outfits?|wardrobe|clothing|costumes?|skins?)\b/i.test(latestUser);
  const requestedDraw=selection.types.character?castRequest(latestUser):null;
  const wantsWorld=/世界观|世界设定|世界背景|\b(?:world overview|world setting)\b/i.test(latestUser);
  const asksBackground=/背景|\b(?:setting|background)\b/i.test(latestUser);
@@ -393,9 +416,17 @@ export function resolveLore(books,selection,messages=[],worldMessages=messages){
   const full=head+reference;
   const excerptBudget=cap-estimateLoreTokens(head)-20;
   const data=JSON.parse(reference);
-  const facts=entry.type==='character'?heroFacts(data,excerptBudget):worldFacts(data,excerptBudget);
+  const facts=entry.type==='character'?heroFacts(data,excerptBudget,wantsOutfit):worldFacts(data,excerptBudget);
   if(entry.type!=='character'&&!facts){usage.skipped.push({...meta,reason:'没有可发送的资料节选'});continue;}
-  const content=facts?head+facts:estimateLoreTokens(full)<=cap?full:head+excerpt({...entry,content:reference},excerptBudget)+'\n[资料节选结束]';
+  let clothes='';
+  if(!facts&&entry.type==='character'&&wantsOutfit){
+   const limit=Math.floor(excerptBudget*.65);
+   for(const [label,value] of wardrobeFacts(data,true)){
+    const line=`${label}：${value}\n`;
+    if(estimateLoreTokens(clothes+line)<=limit)clothes+=line;
+   }
+  }
+  const content=facts?head+facts:!clothes&&estimateLoreTokens(full)<=cap?full:head+clothes+excerpt({...entry,content:reference},excerptBudget-estimateLoreTokens(clothes))+'\n[资料节选结束]';
   const tokens=estimateLoreTokens(content);remaining-=tokens;blocks.push(content);usage.entries.push({...meta,tokens,excerpt:content,partial:content!==head+entry.content});usage.tokens+=tokens;
  }
  if(index){blocks.push(index.excerpt);usage.entries.push(index);usage.tokens+=index.tokens;}

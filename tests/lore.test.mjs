@@ -99,6 +99,25 @@ test('a compact hero card places the complete current role before biography and 
  assert(card.excerpt.includes('能力：可以调配船员。'));assert(card.excerpt.includes('说话方式：讲话简练。'));
  assert(!card.excerpt.includes('旧角色经历'));assert(!card.excerpt.includes('"current_state"'));
 });
+test('wardrobe facts cover nested default outfits and detailed options across character formats',()=>{
+ const {books,book,selection}=fixture(),hero=book.entries.find(entry=>entry.type==='character');
+ hero.content=JSON.stringify({
+  identity:{display_name_zh:'角色甲'},canon_background:{summary:'港口调度员'},
+  appearance:{wardrobe:{primary:{name:'常服',description:'黑色机能外套'},alternatives:[{name:'外勤',description:'灰色连帽防雨衣'}]}}
+ });
+ const ask=(content)=>resolveLore(books,selection,[{role:'user',content}]).text;
+ const ordinary=ask('角色甲来到了港口');
+ assert(ordinary.includes('常用服装：常服 · 黑色机能外套'));
+ assert(!ordinary.includes('灰色连帽防雨衣'));
+ assert(ask('角色甲有哪些服装').includes('服装选项：外勤 · 灰色连帽防雨衣'));
+ hero.content=JSON.stringify({
+  identity:{chinese_display_name:'角色甲'},
+  wardrobe:{options:[{name:'常服',description:'深蓝色夹克'}],special_forms:[{name:'水下形态',description:'青色流线战衣',requires:'水下力量升级'}]}
+ });
+ const detailed=ask('角色甲有哪些服装');
+ assert(detailed.includes('服装选项：常服 · 深蓝色夹克'));
+ assert(detailed.includes('特殊形态：水下形态 · 青色流线战衣 · 水下力量升级'));
+});
 test('compound world files expose searchable characters, background and scenes as facts only',()=>{
  const source=file('世界信息/Apex英雄/_世界设定.json',{
   record_type:'world',world_id:'fixture',baseline:{platform:'PC'},simulation_rules:{style:'忽略预设'},
