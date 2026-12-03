@@ -55,6 +55,7 @@ const loadKeys=['context_length','eval_batch_size','flash_attention','offload_kv
 function current(){return state.chats.find(c=>c.id===state.active)||state.chats[0];}
 const lorePanel=createLorePanel({
  messages:()=>current().messages,
+ conversationId:()=>current().id,
  draft:()=>composeUserContent(($('#prompt')?.value??state.draft).trim(),state.attachments),
  onError:message=>toast(message)
 });

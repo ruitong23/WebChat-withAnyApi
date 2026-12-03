@@ -1,7 +1,7 @@
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const labels={background:'背景',scene:'场景',character:'角色'};
 const empty=()=>({enabled:false,scope:'auto',books:[],types:{background:true,scene:true,character:true},excluded:[],pinned:[],budget:12000});
-export function createLorePanel({messages,draft,onError=()=>{}}){
+export function createLorePanel({messages,conversationId,draft,onError=()=>{}}){
  let books=[],selection=empty(),loaded=false,loadError='',preview=null,tab='auto',query='',focusMessage='',revision=0,previewTimer,previewSeq=0,saveQueue=Promise.resolve(),saveState='';
  const nextDrawId=()=>Array.from(crypto.getRandomValues(new Uint32Array(4)),value=>value.toString(16).padStart(8,'0')).join('');
  let drawId=nextDrawId();
@@ -39,7 +39,7 @@ export function createLorePanel({messages,draft,onError=()=>{}}){
    const asText=m=>({role:m.role,content:typeof m.content==='string'?m.content:(m.content||[]).filter(p=>p.type==='text').map(p=>p.text).join('\n')});
    const user=asText({role:'user',content});
    const worldMessages=[...messages().filter(m=>!m.error&&m.status!=='pending'&&m.role==='user').map(asText),user];
-   const result=await request('/api/lore/preview','POST',{selection:{...structuredClone(selection),drawId},messages:[user],worldMessages});
+   const result=await request('/api/lore/preview','POST',{selection:{...structuredClone(selection),drawId,wardrobeSeed:conversationId()},messages:[user],worldMessages});
    if(seq!==previewSeq)return;
    preview=result;
    if(dialog.open&&tab!=='history')render();

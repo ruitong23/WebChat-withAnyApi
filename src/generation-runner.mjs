@@ -38,7 +38,7 @@ export function createGenerationRunner({directory,store,lore,allowPrivate=false,
   try{
    const apiKey=data.apiKey||await store.keyFor(data.baseUrl,data.profileId);
    let payload=data.payload;
-   if(lore&&data.loreSelection){const prepared=await lore.prepare(payload,data.loreSelection,worldMessages);payload=prepared.payload;message.loreUsage=prepared.usage;bump(task);}
+   if(lore&&data.loreSelection){const prepared=await lore.prepare(payload,{...data.loreSelection,wardrobeSeed:task.chatId},worldMessages);payload=prepared.payload;message.loreUsage=prepared.usage;bump(task);}
    task.controller.signal.throwIfAborted();
    const request=new Request('http://generation.internal/api/relay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseUrl:data.baseUrl,apiKey,path:'/v1/chat/completions',payload:{...payload,stream:true}}),signal:task.controller.signal});
    const response=await relayRequest(request,{allowPrivate});
